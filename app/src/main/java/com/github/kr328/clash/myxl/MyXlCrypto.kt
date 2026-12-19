@@ -56,13 +56,13 @@ object MyXlCrypto {
 
     fun md5Hex(input: String): String {
         val digest = MessageDigest.getInstance("MD5").digest(input.toByteArray(StandardCharsets.UTF_8))
-        return digest.toHexString()
+        return digest.toHex()
     }
 
     private fun deriveIv(xtimeMs: Long): ByteArray {
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(xtimeMs.toString().toByteArray(StandardCharsets.UTF_8))
-        val hex = digest.toHexString()
+        val hex = digest.toHex()
         return hex.substring(0, 16).toByteArray(StandardCharsets.US_ASCII)
     }
 
@@ -90,7 +90,7 @@ object MyXlCrypto {
         val msg = "$idToken;$sigTimeSec;"
         val mac = Mac.getInstance("HmacSHA512")
         mac.init(SecretKeySpec(keyStr.toByteArray(StandardCharsets.UTF_8), "HmacSHA512"))
-        return mac.doFinal(msg.toByteArray(StandardCharsets.UTF_8)).toHexString()
+        return mac.doFinal(msg.toByteArray(StandardCharsets.UTF_8)).toHex()
     }
 
     fun makeAxApiSignature(
@@ -123,7 +123,7 @@ object MyXlCrypto {
         return fmt.format(date) + "+0700"
     }
 
-    private fun ByteArray.toHexString(): String {
+    private fun ByteArray.toHex(): String {
         val chars = CharArray(size * 2)
         val hexChars = "0123456789abcdef"
         for (i in indices) {

@@ -344,7 +344,7 @@
                         <ScrollView
                             android:id="@+id/ssh_log_scroll"
                             android:layout_width="match_parent"
-                            android:layout_height="220dp"
+                            android:layout_height="340dp"
                             android:clipToPadding="false"
                             android:padding="10dp"
                             android:scrollbars="vertical">
@@ -362,6 +362,14 @@
                         </ScrollView>
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
+
+                <!-- XL Quota Dashboard Section (only in V2ray mode) -->
+                <LinearLayout
+                    android:id="@+id/xl_dashboard_section"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="@{!sshMode ? View.VISIBLE : View.GONE}">
 
                 <!-- XL Account Selector (left + dropdown) and Refresh (right) -->
                 <LinearLayout
@@ -561,6 +569,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical" />
+                </LinearLayout>
             </LinearLayout>
         </ScrollView>
     </androidx.coordinatorlayout.widget.CoordinatorLayout>

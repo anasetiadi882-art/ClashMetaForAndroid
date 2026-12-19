@@ -178,14 +178,23 @@ class SshTunnelRelay(private val context: Context) {
 
             val resolvedAddr = resolveBypassingVpn(connectHost)
             val rawSocket = Socket()
+            // Bind to ephemeral local port first so native fd exists before VpnService.protect()
+            rawSocket.bind(InetSocketAddress(0))
             val vpn = context as? VpnService
             if (vpn != null && !vpn.protect(rawSocket)) {
+                SshTunnelLog.append(context, "Peringatan: VpnService.protect gagal untuk koneksi SSH")
                 Log.w("VpnService.protect failed for SSH relay socket")
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+                findUnderlyingNetwork()?.let { net ->
+                    runCatching { net.bindSocket(rawSocket) }
+                }
             }
             rawSocket.tcpNoDelay = true
             rawSocket.receiveBufferSize = SOCKET_BUFFER_SIZE
             rawSocket.sendBufferSize = SOCKET_BUFFER_SIZE
             rawSocket.connect(InetSocketAddress(resolvedAddr, connectPort), CONNECT_TIMEOUT_MS)
+            SshTunnelLog.append(context, "TCP connected to $connectHost:$connectPort")
 
             remote = if (spec.mode == MODE_SSL_SNI || spec.mode == MODE_SSL_PAYLOAD) {
                 val sni = spec.sni.ifBlank { spec.targetHost }

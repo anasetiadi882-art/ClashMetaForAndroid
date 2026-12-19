@@ -3,12 +3,15 @@ package com.github.kr328.clash.design
 import android.content.Context
 import android.view.Menu
 import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import androidx.appcompat.widget.PopupMenu
 import com.github.kr328.clash.core.model.TunnelState
 import com.github.kr328.clash.core.util.trafficTotal
 import com.github.kr328.clash.design.databinding.DesignMainBinding
 import com.github.kr328.clash.design.databinding.ItemXlQuotaBenefitBinding
 import com.github.kr328.clash.design.databinding.ItemXlQuotaPackageBinding
+import com.github.kr328.clash.design.model.SshFormState
 import com.github.kr328.clash.design.model.XlDashboardState
 import com.github.kr328.clash.design.model.XlQuotaBenefit
 import com.github.kr328.clash.design.util.layoutInflater
@@ -32,12 +35,16 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
         object RequestXlLogin : Request()
         data class SwitchXlAccount(val number: String) : Request()
         data class RemoveXlAccount(val number: String) : Request()
+        data class SwitchMainMode(val sshMode: Boolean) : Request()
+        data class ApplySshConfig(val form: SshFormState) : Request()
     }
 
     private val binding = DesignMainBinding
         .inflate(context.layoutInflater, context.root, false)
 
     private var currentXlState: XlDashboardState = XlDashboardState()
+    private var sshModeEnabled: Boolean = false
+    private var updatingModeToggle: Boolean = false
 
     override val root: View
         get() = binding.root
@@ -75,6 +82,68 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
         withContext(Dispatchers.Main) {
             binding.hasProviders = has
         }
+    }
+
+    suspend fun setSshMode(enabled: Boolean) {
+        withContext(Dispatchers.Main) {
+            sshModeEnabled = enabled
+            binding.sshMode = enabled
+            updatingModeToggle = true
+            try {
+                binding.mainModeToggle.check(
+                    if (enabled) R.id.btn_mode_ssh else R.id.btn_mode_normal
+                )
+            } finally {
+                updatingModeToggle = false
+            }
+        }
+    }
+
+    suspend fun setSshForm(form: SshFormState) {
+        withContext(Dispatchers.Main) {
+            val safeModeIndex = form.modeIndex.coerceIn(0, 3)
+            binding.sshTargetInput.setText(form.target)
+            binding.sshProxyInput.setText(form.proxy)
+            binding.sshSniInput.setText(form.sni)
+            binding.sshPayloadInput.setText(form.payload)
+            binding.sshEnhancedSwitch.isChecked = form.enhanced
+            binding.sshModeSpinner.setSelection(safeModeIndex)
+            updateSshFieldVisibility(safeModeIndex)
+            binding.sshTargetLayout.error = null
+            binding.sshProxyLayout.error = null
+        }
+    }
+
+    suspend fun getSshForm(): SshFormState {
+        return withContext(Dispatchers.Main) {
+            readCurrentSshForm()
+        }
+    }
+
+    suspend fun showSshFormError(targetError: String?, proxyError: String?) {
+        withContext(Dispatchers.Main) {
+            binding.sshTargetLayout.error = targetError
+            binding.sshProxyLayout.error = proxyError
+        }
+    }
+
+    private fun readCurrentSshForm(): SshFormState {
+        return SshFormState(
+            target = binding.sshTargetInput.text?.toString().orEmpty(),
+            proxy = binding.sshProxyInput.text?.toString().orEmpty(),
+            sni = binding.sshSniInput.text?.toString().orEmpty(),
+            payload = binding.sshPayloadInput.text?.toString().orEmpty(),
+            modeIndex = binding.sshModeSpinner.selectedItemPosition.coerceIn(0, 3),
+            enhanced = binding.sshEnhancedSwitch.isChecked,
+        )
+    }
+
+    private fun updateSshFieldVisibility(position: Int) {
+        // 0: Proxy -> Target, 1: Direct, 2: SSL/SNI, 3: SSL + Payload/WS
+        binding.sshProxyLayout.visibility = if (position == 1) View.GONE else View.VISIBLE
+        binding.sshSniLayout.visibility = if (position == 2 || position == 3) View.VISIBLE else View.GONE
+        binding.sshPayloadLayout.visibility = if (position == 2) View.GONE else View.VISIBLE
+        binding.sshEnhancedSwitch.visibility = if (position == 2) View.GONE else View.VISIBLE
     }
 
     suspend fun setXlState(state: XlDashboardState) {
@@ -184,6 +253,34 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
 
         binding.colorClashStarted = context.resolveThemedColor(com.google.android.material.R.attr.colorPrimary)
         binding.colorClashStopped = context.resolveThemedColor(R.attr.colorClashStopped)
+
+        val sshModes = listOf(
+            context.getString(R.string.ssh_mode_proxy_target),
+            context.getString(R.string.ssh_mode_direct),
+            context.getString(R.string.ssh_mode_ssl_sni),
+            context.getString(R.string.ssh_mode_ssl_payload),
+        )
+        binding.sshModeSpinner.adapter = ArrayAdapter(
+            context,
+            android.R.layout.simple_spinner_dropdown_item,
+            sshModes,
+        )
+        binding.sshModeSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                updateSshFieldVisibility(position)
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+        updateSshFieldVisibility(0)
+
+        binding.mainModeToggle.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked || updatingModeToggle) return@addOnButtonCheckedListener
+            val targetSsh = checkedId == R.id.btn_mode_ssh
+            if (targetSsh != sshModeEnabled) {
+                requests.trySend(Request.SwitchMainMode(targetSsh))
+            }
+        }
     }
 
     fun toggleStatus() {
@@ -204,6 +301,12 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
 
     fun openSettings() {
         requests.trySend(Request.OpenSettings)
+    }
+
+    fun applySshConfig() {
+        binding.sshTargetLayout.error = null
+        binding.sshProxyLayout.error = null
+        requests.trySend(Request.ApplySshConfig(readCurrentSshForm()))
     }
 
     fun refreshXlQuota() {

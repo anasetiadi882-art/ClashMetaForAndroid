@@ -19,12 +19,16 @@ import com.github.kr328.clash.common.util.intent
 import com.github.kr328.clash.common.util.ticker
 import com.github.kr328.clash.design.MainDesign
 import com.github.kr328.clash.design.dialog.requestModelTextInput
+import com.github.kr328.clash.design.model.SshFormState
 import com.github.kr328.clash.design.model.XlDashboardState
 import com.github.kr328.clash.design.ui.ToastDuration
 import com.github.kr328.clash.myxl.MyXlAccountStore
 import com.github.kr328.clash.myxl.MyXlClient
 import com.github.kr328.clash.myxl.MyXlCrypto
+import com.github.kr328.clash.service.clash.ssh.SshTunnelRelay
 import com.github.kr328.clash.update.AppUpdateUi
+import com.github.kr328.clash.util.ProxyProfileImporter
+import com.github.kr328.clash.util.SshProfileConverter
 import com.github.kr328.clash.util.startClashService
 import com.github.kr328.clash.util.stopClashService
 import com.github.kr328.clash.util.withClash
@@ -33,12 +37,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import com.github.kr328.clash.design.R as DesignR
 
 class MainActivity : BaseActivity<MainDesign>() {
     private val xlStore by lazy { MyXlAccountStore(this) }
     private val xlClient by lazy { MyXlClient(xlStore) }
+    private val modePrefs by lazy { getSharedPreferences(MODE_PREFS_NAME, MODE_PRIVATE) }
     private var xlRefreshJob: Job? = null
     private var xlLoginJob: Job? = null
 
@@ -47,6 +53,8 @@ class MainActivity : BaseActivity<MainDesign>() {
 
         setContentDesign(design)
 
+        design.setSshMode(isSshMode())
+        design.setSshForm(loadSshForm())
         design.fetch()
         design.setXlState(buildXlState(loading = false, error = null))
         if (xlStore.getActiveAccount() != null) {
@@ -72,10 +80,20 @@ class MainActivity : BaseActivity<MainDesign>() {
                 design.requests.onReceive {
                     when (it) {
                         MainDesign.Request.ToggleStatus -> {
-                            if (clashRunning)
+                            if (clashRunning) {
                                 stopClashService()
-                            else
+                            } else if (isSshMode()) {
+                                val applied = applyAndActivateSshForm(
+                                    design = design,
+                                    form = design.getSshForm(),
+                                    showSuccessToast = false,
+                                )
+                                if (applied) {
+                                    design.startClash()
+                                }
+                            } else {
                                 design.startClash()
+                            }
                         }
                         MainDesign.Request.OpenProxy ->
                             startActivity(ProxyActivity::class.intent)
@@ -111,6 +129,12 @@ class MainActivity : BaseActivity<MainDesign>() {
                                 launchXlRefresh(design, showToastOnError = false)
                             }
                         }
+                        is MainDesign.Request.SwitchMainMode -> {
+                            switchMainMode(design, it.sshMode)
+                        }
+                        is MainDesign.Request.ApplySshConfig -> {
+                            applyAndActivateSshForm(design, it.form, showSuccessToast = true)
+                        }
                     }
                 }
                 if (clashRunning) {
@@ -136,8 +160,200 @@ class MainActivity : BaseActivity<MainDesign>() {
         setHasProviders(providers.isNotEmpty())
 
         withProfile {
-            setProfileName(queryActive()?.name)
+            val active = queryActive()
+            setProfileName(active?.name)
+            if (!isSshMode() && active != null && active.uuid != getManagedSshProfileUuid()) {
+                setLastNormalProfileUuid(active.uuid)
+            }
         }
+    }
+
+    private fun isSshMode(): Boolean {
+        return modePrefs.getBoolean(KEY_IS_SSH_MODE, false)
+    }
+
+    private fun setSshMode(enabled: Boolean) {
+        modePrefs.edit().putBoolean(KEY_IS_SSH_MODE, enabled).apply()
+    }
+
+    private fun parseUuidOrNull(raw: String?): UUID? {
+        return raw?.takeIf { it.isNotBlank() }?.let {
+            runCatching { UUID.fromString(it) }.getOrNull()
+        }
+    }
+
+    private fun getLastNormalProfileUuid(): UUID? {
+        return parseUuidOrNull(modePrefs.getString(KEY_LAST_NORMAL_UUID, null))
+    }
+
+    private fun setLastNormalProfileUuid(uuid: UUID) {
+        modePrefs.edit().putString(KEY_LAST_NORMAL_UUID, uuid.toString()).apply()
+    }
+
+    private fun getManagedSshProfileUuid(): UUID? {
+        return parseUuidOrNull(modePrefs.getString(KEY_MANAGED_SSH_UUID, null))
+    }
+
+    private fun setManagedSshProfileUuid(uuid: UUID) {
+        modePrefs.edit().putString(KEY_MANAGED_SSH_UUID, uuid.toString()).apply()
+    }
+
+    private fun loadSshForm(): SshFormState {
+        return SshFormState(
+            target = modePrefs.getString(KEY_SSH_TARGET, "").orEmpty(),
+            proxy = modePrefs.getString(KEY_SSH_PROXY, "").orEmpty(),
+            sni = modePrefs.getString(KEY_SSH_SNI, "").orEmpty(),
+            payload = modePrefs.getString(KEY_SSH_PAYLOAD, "").orEmpty(),
+            modeIndex = modePrefs.getInt(KEY_SSH_MODE_INDEX, 0).coerceIn(0, 3),
+            enhanced = modePrefs.getBoolean(KEY_SSH_ENHANCED, true),
+        )
+    }
+
+    private fun saveSshForm(form: SshFormState) {
+        modePrefs.edit()
+            .putString(KEY_SSH_TARGET, form.target)
+            .putString(KEY_SSH_PROXY, form.proxy)
+            .putString(KEY_SSH_SNI, form.sni)
+            .putString(KEY_SSH_PAYLOAD, form.payload)
+            .putInt(KEY_SSH_MODE_INDEX, form.modeIndex.coerceIn(0, 3))
+            .putBoolean(KEY_SSH_ENHANCED, form.enhanced)
+            .apply()
+    }
+
+    private suspend fun switchMainMode(design: MainDesign, targetSshMode: Boolean) {
+        if (targetSshMode == isSshMode()) {
+            design.setSshMode(targetSshMode)
+            return
+        }
+
+        if (clashRunning) {
+            stopClashService()
+        }
+
+        val managedSshUuid = getManagedSshProfileUuid()
+        withProfile {
+            val currentActive = queryActive()
+            if (targetSshMode) {
+                if (currentActive != null && currentActive.uuid != managedSshUuid) {
+                    setLastNormalProfileUuid(currentActive.uuid)
+                }
+                if (managedSshUuid != null) {
+                    val sshProfile = queryByUUID(managedSshUuid)
+                    if (sshProfile != null) {
+                        setActive(sshProfile)
+                    }
+                }
+            } else {
+                val lastNormalUuid = getLastNormalProfileUuid()
+                val restored = lastNormalUuid?.let { queryByUUID(it) }
+                    ?: queryAll().firstOrNull { it.uuid != managedSshUuid && it.imported }
+                if (restored != null) {
+                    setActive(restored)
+                }
+            }
+        }
+
+        setSshMode(targetSshMode)
+        design.setSshMode(targetSshMode)
+        design.fetch()
+    }
+
+    private suspend fun applyAndActivateSshForm(
+        design: MainDesign,
+        form: SshFormState,
+        showSuccessToast: Boolean,
+    ): Boolean {
+        saveSshForm(form)
+        design.showSshFormError(null, null)
+
+        val parsedTarget = SshProfileConverter.parseDarkTunnelTarget(form.target)
+        if (parsedTarget == null) {
+            design.showSshFormError(getString(DesignR.string.ssh_invalid_target), null)
+            return false
+        }
+
+        val mode = when (form.modeIndex) {
+            1 -> SshTunnelRelay.MODE_DIRECT
+            2 -> SshTunnelRelay.MODE_SSL_SNI
+            3 -> SshTunnelRelay.MODE_SSL_PAYLOAD
+            else -> SshTunnelRelay.MODE_PROXY_PAYLOAD
+        }
+
+        val proxyRaw = if (mode == SshTunnelRelay.MODE_DIRECT) "" else form.proxy.trim()
+        val parsedProxy = if (proxyRaw.isNotEmpty()) {
+            val parsed = SshProfileConverter.parseHostPort(proxyRaw, 80)
+            if (parsed == null) {
+                design.showSshFormError(null, getString(DesignR.string.ssh_invalid_proxy))
+                return false
+            }
+            parsed
+        } else {
+            null
+        }
+
+        val sni = if (mode == SshTunnelRelay.MODE_SSL_SNI || mode == SshTunnelRelay.MODE_SSL_PAYLOAD) {
+            form.sni
+        } else {
+            ""
+        }
+        val payload = if (mode == SshTunnelRelay.MODE_SSL_SNI) "" else form.payload
+
+        val converted = SshProfileConverter.buildConfig(
+            profileName = MANAGED_SSH_PROFILE_NAME,
+            target = parsedTarget,
+            proxy = parsedProxy,
+            mode = mode,
+            enhanced = form.enhanced,
+            sni = sni,
+            payload = payload,
+        )
+
+        return try {
+            val oldSshUuid = getManagedSshProfileUuid()
+            val newUuid = ProxyProfileImporter.importProxyConfig(
+                context = this,
+                converted = converted,
+                nameOverride = MANAGED_SSH_PROFILE_NAME,
+            )
+
+            withProfile {
+                val newProfile = queryByUUID(newUuid)
+                if (newProfile != null) {
+                    setActive(newProfile)
+                }
+                if (oldSshUuid != null && oldSshUuid != newUuid) {
+                    runCatching { delete(oldSshUuid) }
+                }
+            }
+
+            setManagedSshProfileUuid(newUuid)
+            design.fetch()
+
+            if (showSuccessToast) {
+                design.showToast(DesignR.string.ssh_saved_toast, ToastDuration.Short)
+            }
+            true
+        } catch (e: Exception) {
+            design.showToast(
+                e.message ?: getString(DesignR.string.unable_to_start_vpn),
+                ToastDuration.Long,
+            )
+            false
+        }
+    }
+
+    companion object {
+        private const val MODE_PREFS_NAME = "rzk_main_mode"
+        private const val KEY_IS_SSH_MODE = "is_ssh_mode"
+        private const val KEY_LAST_NORMAL_UUID = "last_normal_profile_uuid"
+        private const val KEY_MANAGED_SSH_UUID = "managed_ssh_profile_uuid"
+        private const val KEY_SSH_TARGET = "ssh_target"
+        private const val KEY_SSH_PROXY = "ssh_proxy"
+        private const val KEY_SSH_SNI = "ssh_sni"
+        private const val KEY_SSH_PAYLOAD = "ssh_payload"
+        private const val KEY_SSH_MODE_INDEX = "ssh_mode_index"
+        private const val KEY_SSH_ENHANCED = "ssh_enhanced"
+        private const val MANAGED_SSH_PROFILE_NAME = "SSH Dark Tunnel"
     }
 
     private suspend fun MainDesign.fetchTraffic() {

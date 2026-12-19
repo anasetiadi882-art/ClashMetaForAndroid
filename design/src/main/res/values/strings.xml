@@ -436,4 +436,9 @@
     <string name="ssh_invalid_target">Format target harus host:port@user:pass</string>
     <string name="ssh_invalid_proxy">Format proxy harus host:port</string>
     <string name="ssh_save">Simpan Profil</string>
+    <string name="main_mode_normal">Mode Biasa</string>
+    <string name="main_mode_ssh">Mode SSH</string>
+    <string name="ssh_card_title">SSH Config (Dark Tunnel)</string>
+    <string name="ssh_apply_save">Simpan &amp; Terapkan</string>
+    <string name="ssh_saved_toast">Konfigurasi SSH diterapkan</string>
 </resources>

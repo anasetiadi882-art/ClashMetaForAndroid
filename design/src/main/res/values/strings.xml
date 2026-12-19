@@ -443,5 +443,5 @@
     <string name="ssh_saved_toast">Konfigurasi SSH diterapkan</string>
     <string name="ssh_log_title">Log Koneksi SSH</string>
     <string name="ssh_log_clear">Hapus log</string>
-    <string name="ssh_log_empty">Belum ada log koneksi.\nTekan &apos;Tap to start&apos; untuk menguji koneksi SSH.</string>
+    <string name="ssh_log_empty">Belum ada log koneksi. Tekan Tap to start untuk menguji koneksi SSH.</string>
 </resources>

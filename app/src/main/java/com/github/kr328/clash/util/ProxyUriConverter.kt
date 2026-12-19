@@ -668,12 +668,8 @@ object ProxyUriConverter {
         sb.appendLine("  enable: true")
         sb.appendLine("  enhanced-mode: fake-ip")
         sb.appendLine("  fake-ip-range: 198.18.0.1/16")
-        sb.appendLine("  default-nameserver:")
-        sb.appendLine("    - 1.1.1.1")
-        sb.appendLine("    - 8.8.8.8")
         sb.appendLine("  nameserver:")
-        sb.appendLine("    - 1.1.1.1")
-        sb.appendLine("    - 8.8.8.8")
+        sb.appendLine("    - system://")
         sb.appendLine()
         sb.appendLine("proxies:")
         for (proxy in proxies) {

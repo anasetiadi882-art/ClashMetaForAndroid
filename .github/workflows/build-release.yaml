@@ -6,6 +6,13 @@ on:
       release-tag:
         description: 'Release Tag (v2.x.x)'
         required: true
+      changelog:
+        description: 'Catatan pembaruan untuk notifikasi update aplikasi'
+        required: false
+        default: 'Pembaruan aplikasi Rzk Store.'
+
+permissions:
+  contents: write
 
 jobs:
   BuildRelease:
@@ -131,3 +138,38 @@ jobs:
                 "Update"
               ],
             }
+
+      - name: Deploy APK Update to VPS
+        if: ${{ success() }}
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VERSION_NAME: ${{ steps.process-version.outputs.versonName }}
+          VERSION_CODE: ${{ steps.process-version.outputs.versonCode }}
+          CHANGELOG: ${{ inputs.changelog }}
+        run: |
+          if [ -z "$VPS_SSH_KEY" ] || [ -z "$VPS_HOST" ]; then
+            echo "VPS_SSH_KEY atau VPS_HOST belum diset di GitHub Secrets, melewati auto-deploy."
+            exit 0
+          fi
+
+          VPS_USER="${VPS_USER:-root}"
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/vps_deploy_key
+          chmod 600 ~/.ssh/vps_deploy_key
+          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+
+          CHANGELOG_B64=$(printf '%s' "$CHANGELOG" | base64 -w0)
+
+          ssh -i ~/.ssh/vps_deploy_key -o StrictHostKeyChecking=accept-new "${VPS_USER}@${VPS_HOST}" \
+            "rm -rf /tmp/rzk-apk-release && mkdir -p /tmp/rzk-apk-release"
+          scp -i ~/.ssh/vps_deploy_key -o StrictHostKeyChecking=accept-new \
+            app/build/outputs/apk/meta/release/*.apk \
+            "${VPS_USER}@${VPS_HOST}:/tmp/rzk-apk-release/"
+          scp -i ~/.ssh/vps_deploy_key -o StrictHostKeyChecking=accept-new \
+            scripts/vps/publish-update.sh \
+            "${VPS_USER}@${VPS_HOST}:/usr/local/bin/publish-update"
+          ssh -i ~/.ssh/vps_deploy_key -o StrictHostKeyChecking=accept-new "${VPS_USER}@${VPS_HOST}" \
+            "chmod +x /usr/local/bin/publish-update && CHANGELOG_DEC=\$(printf '%s' '${CHANGELOG_B64}' | base64 -d) && /usr/local/bin/publish-update apk.arizan.my.id '${VERSION_CODE}' '${VERSION_NAME}' /tmp/rzk-apk-release \"\$CHANGELOG_DEC\" && rm -rf /tmp/rzk-apk-release"
+          rm -f ~/.ssh/vps_deploy_key

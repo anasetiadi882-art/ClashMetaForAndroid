@@ -2,6 +2,9 @@ package com.github.kr328.clash
 
 import android.app.Application
 import android.content.Context
+import android.os.Build
+import android.os.Process
+import android.util.Log as AndroidLog
 import com.github.kr328.clash.common.Global
 import com.github.kr328.clash.common.compat.currentProcessName
 import com.github.kr328.clash.common.log.Log
@@ -10,6 +13,8 @@ import com.github.kr328.clash.service.util.sendServiceRecreated
 import com.github.kr328.clash.util.clashDir
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.charset.StandardCharsets
+import kotlin.system.exitProcess
 
 @Suppress("unused")
 class MainApplication : Application() {
@@ -24,6 +29,12 @@ class MainApplication : Application() {
         super.onCreate()
 
         val processName = currentProcessName
+        if (processName.endsWith(":crash")) {
+            return
+        }
+        if (processName == packageName) {
+            installCrashHandler()
+        }
         extractGeoFiles()
 
         Log.d("Process $processName started")
@@ -32,6 +43,38 @@ class MainApplication : Application() {
             Remote.launch()
         } else {
             sendServiceRecreated()
+        }
+    }
+
+    private fun installCrashHandler() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            val trace = buildString {
+                val version = runCatching {
+                    packageManager.getPackageInfo(packageName, 0).versionName
+                }.getOrNull() ?: "?"
+                appendLine("App: $packageName ($version)")
+                appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+                appendLine("Thread: ${thread.name}")
+                appendLine()
+                append(AndroidLog.getStackTraceString(throwable))
+            }
+
+            runCatching {
+                File(cacheDir, CrashReportActivity.CRASH_FILE_NAME)
+                    .writeText(trace, StandardCharsets.UTF_8)
+            }
+
+            val launched = runCatching {
+                startActivity(CrashReportActivity.createIntent(this, trace))
+            }.isSuccess
+
+            if (launched) {
+                Process.killProcess(Process.myPid())
+                exitProcess(10)
+            } else {
+                previous?.uncaughtException(thread, throwable)
+            }
         }
     }
 

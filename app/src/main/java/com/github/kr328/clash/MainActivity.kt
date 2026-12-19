@@ -24,6 +24,7 @@ import com.github.kr328.clash.design.ui.ToastDuration
 import com.github.kr328.clash.myxl.MyXlAccountStore
 import com.github.kr328.clash.myxl.MyXlClient
 import com.github.kr328.clash.myxl.MyXlCrypto
+import com.github.kr328.clash.update.AppUpdateUi
 import com.github.kr328.clash.util.startClashService
 import com.github.kr328.clash.util.stopClashService
 import com.github.kr328.clash.util.withClash
@@ -50,6 +51,9 @@ class MainActivity : BaseActivity<MainDesign>() {
         design.setXlState(buildXlState(loading = false, error = null))
         if (xlStore.getActiveAccount() != null) {
             launchXlRefresh(design, showToastOnError = false)
+        }
+        lifecycleScope.launch {
+            AppUpdateUi.checkAndPromptUpdate(this@MainActivity, manual = false)
         }
 
         val ticker = ticker(TimeUnit.SECONDS.toMillis(1))

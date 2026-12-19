@@ -1,10 +1,13 @@
 package com.github.kr328.clash
 
+import androidx.lifecycle.lifecycleScope
 import com.github.kr328.clash.common.util.intent
 import com.github.kr328.clash.core.bridge.Bridge
 import com.github.kr328.clash.design.SettingsDesign
+import com.github.kr328.clash.update.AppUpdateUi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 
@@ -40,6 +43,11 @@ class SettingsActivity : BaseActivity<SettingsDesign>() {
                             startActivity(HelpActivity::class.intent)
                         SettingsDesign.Request.OpenAbout ->
                             design.showAbout(queryAppVersionName())
+                        SettingsDesign.Request.CheckUpdate -> {
+                            lifecycleScope.launch {
+                                AppUpdateUi.checkAndPromptUpdate(this@SettingsActivity, manual = true)
+                            }
+                        }
                     }
                 }
             }

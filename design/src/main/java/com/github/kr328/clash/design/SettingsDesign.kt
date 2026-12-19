@@ -14,7 +14,7 @@ import kotlinx.coroutines.withContext
 
 class SettingsDesign(context: Context) : Design<SettingsDesign.Request>(context) {
     enum class Request {
-        StartApp, StartNetwork, StartOverride, StartMetaFeature, StartLogs, StartHelp, OpenAbout,
+        StartApp, StartNetwork, StartOverride, StartMetaFeature, StartLogs, StartHelp, OpenAbout, CheckUpdate,
     }
 
     private val binding = DesignSettingsBinding

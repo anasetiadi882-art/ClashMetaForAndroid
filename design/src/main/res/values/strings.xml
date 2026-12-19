@@ -402,4 +402,20 @@
     <string name="xl_account_removed">Nomor %s dihapus</string>
     <string name="xl_refresh">Refresh Kuota XL</string>
     <string name="xl_empty_value">-</string>
+
+    <string name="check_update">Check Update</string>
+    <string name="update_available_title">Pembaruan Tersedia (v%s)</string>
+    <string name="update_version_summary">Versi baru: v%1$s (%2$d)</string>
+    <string name="update_now">Update Sekarang</string>
+    <string name="update_later">Nanti</string>
+    <string name="update_downloading_title">Mengunduh Pembaruan</string>
+    <string name="update_downloading">%d%%</string>
+    <string name="update_already_latest">Aplikasi sudah versi terbaru (v%s)</string>
+    <string name="update_check_failed">Gagal mengecek pembaruan</string>
+    <string name="update_download_failed">Gagal mengunduh pembaruan</string>
+    <string name="update_permission_title">Izin Pemasangan APK</string>
+    <string name="update_permission_message">Izinkan aplikasi ini memasang aplikasi dari sumber ini pada pengaturan Android, lalu tekan Update kembali.</string>
+    <string name="update_server_title">URL Server Update (HTTPS)</string>
+    <string name="update_server_hint">https://update.domainkamu.com/version.json</string>
+    <string name="update_server_error">Masukkan URL HTTPS version.json yang valid</string>
 </resources>

@@ -381,4 +381,25 @@
     <string name="shortcut_start_long">Start Clash service</string>
     <string name="shortcut_stop_short">Stop Clash</string>
     <string name="shortcut_stop_long">Stop Clash service</string>
+
+    <string name="xl_not_logged_in">Login Nomor XL</string>
+    <string name="xl_tap_to_login">Tap untuk login nomor XL menggunakan OTP SMS</string>
+    <string name="xl_total_quota">Total Kuota</string>
+    <string name="xl_balance_validity">Pulsa &amp; Masa Aktif</string>
+    <string name="xl_active_until">Aktif s/d %s</string>
+    <string name="xl_no_active_packages">Tidak ada paket kuota aktif.</string>
+    <string name="xl_add_account">+ Tambah / Login Nomor Baru</string>
+    <string name="xl_remove_account">Hapus Nomor Aktif</string>
+    <string name="xl_login_phone_title">Login Akun XL</string>
+    <string name="xl_login_phone_hint">Nomor XL (contoh: 0818xxxx atau 62818xxxx)</string>
+    <string name="xl_login_phone_error">Masukkan nomor XL yang valid (08xx / 628xx)</string>
+    <string name="xl_login_otp_title">Masukkan Kode OTP</string>
+    <string name="xl_login_otp_hint">6 digit kode OTP dari SMS</string>
+    <string name="xl_login_otp_error">Kode OTP harus 6 digit angka</string>
+    <string name="xl_sending_otp">Mengirim OTP ke %s…</string>
+    <string name="xl_verifying_otp">Memverifikasi OTP…</string>
+    <string name="xl_login_success">Nomor %s berhasil login</string>
+    <string name="xl_account_removed">Nomor %s dihapus</string>
+    <string name="xl_refresh">Refresh Kuota XL</string>
+    <string name="xl_empty_value">-</string>
 </resources>

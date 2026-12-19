@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.core.app.ActivityCompat
@@ -12,27 +13,44 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
+import androidx.lifecycle.lifecycleScope
 import com.github.kr328.clash.common.constants.Intents
 import com.github.kr328.clash.common.util.intent
 import com.github.kr328.clash.common.util.ticker
 import com.github.kr328.clash.design.MainDesign
+import com.github.kr328.clash.design.dialog.requestModelTextInput
+import com.github.kr328.clash.design.model.XlDashboardState
 import com.github.kr328.clash.design.ui.ToastDuration
+import com.github.kr328.clash.myxl.MyXlAccountStore
+import com.github.kr328.clash.myxl.MyXlClient
+import com.github.kr328.clash.myxl.MyXlCrypto
 import com.github.kr328.clash.util.startClashService
 import com.github.kr328.clash.util.stopClashService
 import com.github.kr328.clash.util.withClash
 import com.github.kr328.clash.util.withProfile
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import java.util.concurrent.TimeUnit
 import com.github.kr328.clash.design.R as DesignR
 
 class MainActivity : BaseActivity<MainDesign>() {
+    private val xlStore by lazy { MyXlAccountStore(this) }
+    private val xlClient by lazy { MyXlClient(xlStore) }
+    private var xlRefreshJob: Job? = null
+    private var xlLoginJob: Job? = null
+
     override suspend fun main() {
         val design = MainDesign(this)
 
         setContentDesign(design)
 
         design.fetch()
+        design.setXlState(buildXlState(loading = false, error = null))
+        if (xlStore.getActiveAccount() != null) {
+            launchXlRefresh(design, showToastOnError = false)
+        }
 
         val ticker = ticker(TimeUnit.SECONDS.toMillis(1))
 
@@ -63,6 +81,32 @@ class MainActivity : BaseActivity<MainDesign>() {
                             startActivity(ProvidersActivity::class.intent)
                         MainDesign.Request.OpenSettings ->
                             startActivity(SettingsActivity::class.intent)
+                        MainDesign.Request.RefreshXlQuota -> {
+                            if (xlStore.getActiveAccount() == null) {
+                                launchXlLogin(design)
+                            } else {
+                                launchXlRefresh(design, showToastOnError = true)
+                            }
+                        }
+                        MainDesign.Request.RequestXlLogin ->
+                            launchXlLogin(design)
+                        is MainDesign.Request.SwitchXlAccount -> {
+                            xlStore.setActiveNumber(it.number)
+                            design.setXlState(buildXlState(loading = false, error = null))
+                            launchXlRefresh(design, showToastOnError = true)
+                        }
+                        is MainDesign.Request.RemoveXlAccount -> {
+                            xlRefreshJob?.cancel()
+                            xlStore.removeAccount(it.number)
+                            design.showToast(
+                                getString(DesignR.string.xl_account_removed, it.number),
+                                ToastDuration.Short,
+                            )
+                            design.setXlState(buildXlState(loading = false, error = null))
+                            if (xlStore.getActiveAccount() != null) {
+                                launchXlRefresh(design, showToastOnError = false)
+                            }
+                        }
                     }
                 }
                 if (clashRunning) {
@@ -125,6 +169,109 @@ class MainActivity : BaseActivity<MainDesign>() {
             }
         } catch (e: Exception) {
             design?.showToast(DesignR.string.unable_to_start_vpn, ToastDuration.Long)
+        }
+    }
+
+    private fun buildXlState(loading: Boolean, error: String?): XlDashboardState {
+        val accounts = xlStore.getAccounts()
+        val active = xlStore.getActiveAccount()
+        return XlDashboardState(
+            accounts = accounts.map { it.toSummary() },
+            activeAccount = active?.toSummary(),
+            packages = active?.cachedPackages.orEmpty(),
+            loading = loading,
+            errorMessage = error,
+        )
+    }
+
+    private fun launchXlRefresh(design: MainDesign, showToastOnError: Boolean) {
+        xlRefreshJob?.cancel()
+        xlRefreshJob = lifecycleScope.launch {
+            val active = xlStore.getActiveAccount()
+            if (active == null) {
+                design.setXlState(buildXlState(loading = false, error = null))
+                return@launch
+            }
+
+            design.setXlState(buildXlState(loading = true, error = null))
+            try {
+                xlClient.refreshDashboard(active)
+                design.setXlState(buildXlState(loading = false, error = null))
+            } catch (e: Exception) {
+                val msg = e.message ?: "Gagal memuat kuota XL"
+                design.setXlState(buildXlState(loading = false, error = msg))
+                if (showToastOnError) {
+                    design.showToast(msg, ToastDuration.Long)
+                }
+            }
+        }
+    }
+
+    private fun launchXlLogin(design: MainDesign) {
+        if (xlLoginJob?.isActive == true) return
+        xlLoginJob = lifecycleScope.launch {
+            val phoneInput = requestModelTextInput(
+                initial = "",
+                title = getString(DesignR.string.xl_login_phone_title),
+                hint = getString(DesignR.string.xl_login_phone_hint),
+                error = getString(DesignR.string.xl_login_phone_error),
+                validator = { it.isBlank() || MyXlCrypto.normalizeMsisdn(it) != null },
+            )
+            val normalized = MyXlCrypto.normalizeMsisdn(phoneInput) ?: return@launch
+
+            design.setXlState(buildXlState(loading = true, error = null))
+            Toast.makeText(
+                this@MainActivity,
+                getString(DesignR.string.xl_sending_otp, normalized),
+                Toast.LENGTH_SHORT,
+            ).show()
+
+            try {
+                xlClient.requestOtp(normalized)
+            } catch (e: Exception) {
+                val msg = e.message ?: "Gagal mengirim OTP"
+                design.setXlState(buildXlState(loading = false, error = null))
+                design.showToast(msg, ToastDuration.Long)
+                return@launch
+            }
+
+            design.setXlState(buildXlState(loading = false, error = null))
+
+            val otpInput = requestModelTextInput(
+                initial = "",
+                title = getString(DesignR.string.xl_login_otp_title),
+                hint = getString(DesignR.string.xl_login_otp_hint),
+                error = getString(DesignR.string.xl_login_otp_error),
+                validator = {
+                    val trimmed = it.trim()
+                    trimmed.isEmpty() || (trimmed.length == 6 && trimmed.all(Char::isDigit))
+                },
+            ).trim()
+
+            if (otpInput.length != 6 || !otpInput.all(Char::isDigit)) {
+                return@launch
+            }
+
+            design.setXlState(buildXlState(loading = true, error = null))
+            Toast.makeText(
+                this@MainActivity,
+                getString(DesignR.string.xl_verifying_otp),
+                Toast.LENGTH_SHORT,
+            ).show()
+
+            try {
+                val session = xlClient.loginWithOtp(normalized, otpInput)
+                Toast.makeText(
+                    this@MainActivity,
+                    getString(DesignR.string.xl_login_success, session.number),
+                    Toast.LENGTH_SHORT,
+                ).show()
+                launchXlRefresh(design, showToastOnError = true)
+            } catch (e: Exception) {
+                val msg = e.message ?: "Login OTP gagal"
+                design.setXlState(buildXlState(loading = false, error = null))
+                design.showToast(msg, ToastDuration.Long)
+            }
         }
     }
 

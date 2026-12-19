@@ -1,27 +1,43 @@
 package com.github.kr328.clash.design
 
 import android.content.Context
+import android.view.Menu
 import android.view.View
+import androidx.appcompat.widget.PopupMenu
 import com.github.kr328.clash.core.model.TunnelState
 import com.github.kr328.clash.core.util.trafficTotal
 import com.github.kr328.clash.design.databinding.DesignMainBinding
+import com.github.kr328.clash.design.databinding.ItemXlQuotaBenefitBinding
+import com.github.kr328.clash.design.databinding.ItemXlQuotaPackageBinding
+import com.github.kr328.clash.design.model.XlDashboardState
+import com.github.kr328.clash.design.model.XlQuotaBenefit
 import com.github.kr328.clash.design.util.layoutInflater
 import com.github.kr328.clash.design.util.resolveThemedColor
 import com.github.kr328.clash.design.util.root
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
-    enum class Request {
-        ToggleStatus,
-        OpenProxy,
-        OpenProfiles,
-        OpenProviders,
-        OpenSettings,
+    sealed class Request {
+        object ToggleStatus : Request()
+        object OpenProxy : Request()
+        object OpenProfiles : Request()
+        object OpenProviders : Request()
+        object OpenSettings : Request()
+        object RefreshXlQuota : Request()
+        object RequestXlLogin : Request()
+        data class SwitchXlAccount(val number: String) : Request()
+        data class RemoveXlAccount(val number: String) : Request()
     }
 
     private val binding = DesignMainBinding
         .inflate(context.layoutInflater, context.root, false)
+
+    private var currentXlState: XlDashboardState = XlDashboardState()
 
     override val root: View
         get() = binding.root
@@ -61,6 +77,108 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
         }
     }
 
+    suspend fun setXlState(state: XlDashboardState) {
+        withContext(Dispatchers.Main) {
+            currentXlState = state
+            binding.xlLoading = state.loading
+
+            val active = state.activeAccount
+            if (active == null) {
+                binding.xlAccountNumber.text = context.getString(R.string.xl_not_logged_in)
+                binding.xlAccountType.visibility = View.GONE
+                binding.xlTotalQuotaText.text = context.getString(R.string.xl_empty_value)
+                binding.xlBalanceText.text = context.getString(R.string.xl_empty_value)
+                binding.xlExpiredText.visibility = View.GONE
+                binding.xlPackagesContainer.removeAllViews()
+                binding.xlStatusCard.visibility = View.VISIBLE
+                binding.xlStatusText.text = state.errorMessage
+                    ?.takeIf { it.isNotBlank() }
+                    ?: context.getString(R.string.xl_tap_to_login)
+                return@withContext
+            }
+
+            binding.xlAccountNumber.text = active.number
+            binding.xlAccountType.text = active.subscriptionType
+            binding.xlAccountType.visibility = if (active.subscriptionType.isNotBlank()) View.VISIBLE else View.GONE
+
+            val totalDataRemaining = state.packages
+                .flatMap { it.benefits }
+                .filter { it.dataType.equals("DATA", ignoreCase = true) && it.remaining > 0L }
+                .sumOf { it.remaining }
+
+            binding.xlTotalQuotaText.text = if (state.packages.isEmpty() && active.balance == null) {
+                context.getString(R.string.xl_empty_value)
+            } else {
+                formatQuotaBytes(totalDataRemaining)
+            }
+
+            binding.xlBalanceText.text = active.balance?.let { formatRupiah(it) }
+                ?: context.getString(R.string.xl_empty_value)
+
+            val expiredSec = active.expiredAtEpochSec
+            if (expiredSec != null && expiredSec > 0L) {
+                val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+                binding.xlExpiredText.text = context.getString(
+                    R.string.xl_active_until,
+                    dateFmt.format(Date(expiredSec * 1000L)),
+                )
+                binding.xlExpiredText.visibility = View.VISIBLE
+            } else {
+                binding.xlExpiredText.visibility = View.GONE
+            }
+
+            renderPackages(state)
+        }
+    }
+
+    private fun renderPackages(state: XlDashboardState) {
+        val container = binding.xlPackagesContainer
+        container.removeAllViews()
+
+        if (!state.errorMessage.isNullOrBlank()) {
+            binding.xlStatusCard.visibility = View.VISIBLE
+            binding.xlStatusText.text = state.errorMessage
+        } else if (state.packages.isEmpty()) {
+            binding.xlStatusCard.visibility = View.VISIBLE
+            binding.xlStatusText.text = if (state.loading) {
+                context.getString(R.string.loading)
+            } else {
+                context.getString(R.string.xl_no_active_packages)
+            }
+        } else {
+            binding.xlStatusCard.visibility = View.GONE
+        }
+
+        val inflater = context.layoutInflater
+        for (pkg in state.packages) {
+            val cardBinding = ItemXlQuotaPackageBinding.inflate(inflater, container, false)
+            cardBinding.packageName.text = pkg.name
+            if (pkg.groupName.isNotBlank() && !pkg.groupName.equals(pkg.name, ignoreCase = true)) {
+                cardBinding.packageGroup.text = pkg.groupName
+                cardBinding.packageGroup.visibility = View.VISIBLE
+            } else {
+                cardBinding.packageGroup.visibility = View.GONE
+            }
+
+            for (benefit in pkg.benefits) {
+                val benefitBinding = ItemXlQuotaBenefitBinding.inflate(inflater, cardBinding.benefitsContainer, false)
+                benefitBinding.benefitName.text = benefit.name.ifBlank { benefit.dataType }
+                benefitBinding.benefitQuota.text = formatBenefitQuota(benefit)
+                val progress = if (benefit.total > 0L) {
+                    ((benefit.remaining.toDouble() / benefit.total.toDouble()) * 1000.0)
+                        .toInt()
+                        .coerceIn(0, 1000)
+                } else {
+                    0
+                }
+                benefitBinding.benefitProgress.progress = progress
+                cardBinding.benefitsContainer.addView(benefitBinding.root)
+            }
+
+            container.addView(cardBinding.root)
+        }
+    }
+
     init {
         binding.self = this
 
@@ -68,7 +186,117 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
         binding.colorClashStopped = context.resolveThemedColor(R.attr.colorClashStopped)
     }
 
-    fun request(request: Request) {
-        requests.trySend(request)
+    fun toggleStatus() {
+        requests.trySend(Request.ToggleStatus)
+    }
+
+    fun openProxy() {
+        requests.trySend(Request.OpenProxy)
+    }
+
+    fun openProfiles() {
+        requests.trySend(Request.OpenProfiles)
+    }
+
+    fun openProviders() {
+        requests.trySend(Request.OpenProviders)
+    }
+
+    fun openSettings() {
+        requests.trySend(Request.OpenSettings)
+    }
+
+    fun refreshXlQuota() {
+        requests.trySend(Request.RefreshXlQuota)
+    }
+
+    fun clickXlStatusCard() {
+        if (currentXlState.activeAccount == null) {
+            requests.trySend(Request.RequestXlLogin)
+        } else {
+            requests.trySend(Request.RefreshXlQuota)
+        }
+    }
+
+    fun openXlAccountMenu() {
+        val accounts = currentXlState.accounts
+        if (accounts.isEmpty()) {
+            requests.trySend(Request.RequestXlLogin)
+            return
+        }
+
+        val popup = PopupMenu(context, binding.xlAccountSelector)
+        val menu = popup.menu
+        val activeNumber = currentXlState.activeAccount?.number
+
+        accounts.forEachIndexed { index, acc ->
+            val prefix = if (acc.number == activeNumber) "✓ " else ""
+            val label = "$prefix${acc.number} (${acc.subscriptionType})"
+            menu.add(Menu.NONE, index, index, label)
+        }
+
+        val addOrder = accounts.size
+        menu.add(Menu.NONE, MENU_ADD_ACCOUNT, addOrder, context.getString(R.string.xl_add_account))
+
+        if (activeNumber != null) {
+            menu.add(Menu.NONE, MENU_REMOVE_ACTIVE, addOrder + 1, context.getString(R.string.xl_remove_account))
+        }
+
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                MENU_ADD_ACCOUNT -> {
+                    requests.trySend(Request.RequestXlLogin)
+                    true
+                }
+                MENU_REMOVE_ACTIVE -> {
+                    if (activeNumber != null) {
+                        requests.trySend(Request.RemoveXlAccount(activeNumber))
+                    }
+                    true
+                }
+                else -> {
+                    val selected = accounts.getOrNull(item.itemId)
+                    if (selected != null) {
+                        requests.trySend(Request.SwitchXlAccount(selected.number))
+                    }
+                    true
+                }
+            }
+        }
+        popup.show()
+    }
+
+    private fun formatBenefitQuota(benefit: XlQuotaBenefit): String {
+        return when (benefit.dataType.uppercase(Locale.ROOT)) {
+            "DATA" -> "${formatQuotaBytes(benefit.remaining)} / ${formatQuotaBytes(benefit.total)}"
+            "VOICE" -> String.format(
+                Locale.US,
+                "%.0f / %.0f mnt",
+                benefit.remaining / 60.0,
+                benefit.total / 60.0,
+            )
+            "TEXT" -> "${benefit.remaining} / ${benefit.total} SMS"
+            else -> "${benefit.remaining} / ${benefit.total}"
+        }
+    }
+
+    private fun formatQuotaBytes(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        return when {
+            safe >= 1_073_741_824L -> String.format(Locale.US, "%.2f GB", safe / 1_073_741_824.0)
+            safe >= 1_048_576L -> String.format(Locale.US, "%.2f MB", safe / 1_048_576.0)
+            safe >= 1_024L -> String.format(Locale.US, "%.2f KB", safe / 1_024.0)
+            else -> "$safe B"
+        }
+    }
+
+    private fun formatRupiah(amount: Long): String {
+        val formatter = NumberFormat.getIntegerInstance(Locale("in", "ID"))
+        return "Rp ${formatter.format(amount)}"
+    }
+
+    companion object {
+        private const val MENU_ADD_ACCOUNT = 10_001
+        private const val MENU_REMOVE_ACTIVE = 10_002
     }
 }

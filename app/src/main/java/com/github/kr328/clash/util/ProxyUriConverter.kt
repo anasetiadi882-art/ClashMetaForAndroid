@@ -1,0 +1,586 @@
+package com.github.kr328.clash.util
+
+import android.net.Uri
+import android.util.Base64
+import org.json.JSONObject
+import java.nio.charset.StandardCharsets
+import java.util.Locale
+
+data class ConvertedProxyConfig(
+    val name: String,
+    val yaml: String,
+    val proxyCount: Int,
+)
+
+object ProxyUriConverter {
+    private val supportedSchemes = listOf(
+        "vmess://",
+        "vless://",
+        "trojan://",
+        "ss://",
+        "hy2://",
+        "hysteria2://",
+    )
+
+    fun isProxyUri(raw: String): Boolean {
+        val lines = extractCandidateLines(raw)
+        return lines.any { line ->
+            val lower = line.lowercase(Locale.ROOT)
+            supportedSchemes.any { lower.startsWith(it) }
+        }
+    }
+
+    fun convertToClashConfig(raw: String, fallbackName: String = "Imported Proxy"): ConvertedProxyConfig? {
+        val lines = extractCandidateLines(raw)
+        val proxies = mutableListOf<Map<String, Any?>>()
+        val usedNames = mutableSetOf<String>()
+
+        for (line in lines) {
+            val lower = line.lowercase(Locale.ROOT)
+            val parsed = when {
+                lower.startsWith("vmess://") -> parseVmess(line)
+                lower.startsWith("vless://") -> parseVless(line)
+                lower.startsWith("trojan://") -> parseTrojan(line)
+                lower.startsWith("ss://") -> parseShadowsocks(line)
+                lower.startsWith("hy2://") || lower.startsWith("hysteria2://") -> parseHysteria2(line)
+                else -> null
+            } ?: continue
+
+            val rawName = (parsed["name"] as? String)?.trim().takeUnless { it.isNullOrEmpty() }
+                ?: fallbackName
+            val uniqueName = makeUniqueName(rawName, usedNames)
+            val mutable = parsed.toMutableMap()
+            mutable["name"] = uniqueName
+            proxies.add(mutable)
+        }
+
+        if (proxies.isEmpty()) return null
+
+        val profileName = if (proxies.size == 1) {
+            proxies[0]["name"] as String
+        } else {
+            fallbackName
+        }
+
+        val yaml = buildClashYaml(proxies)
+        return ConvertedProxyConfig(
+            name = profileName,
+            yaml = yaml,
+            proxyCount = proxies.size,
+        )
+    }
+
+    private fun extractCandidateLines(raw: String): List<String> {
+        return raw.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+    }
+
+    private fun makeUniqueName(base: String, used: MutableSet<String>): String {
+        if (used.add(base)) return base
+        var index = 2
+        while (true) {
+            val candidate = "$base $index"
+            if (used.add(candidate)) return candidate
+            index++
+        }
+    }
+
+    private fun parseVmess(raw: String): Map<String, Any?>? {
+        val payload = raw.substring("vmess://".length).trim()
+        if (payload.isEmpty()) return null
+
+        val decoded = decodeBase64Lenient(payload) ?: return null
+        val json = try {
+            JSONObject(decoded)
+        } catch (_: Exception) {
+            return null
+        }
+
+        val server = json.optCleanString("add")
+        val uuid = json.optCleanString("id")
+        val port = json.opt("port")?.toString()?.trim()?.toIntOrNull()
+        if (server.isEmpty() || uuid.isEmpty() || port == null || port !in 1..65535) {
+            return null
+        }
+
+        val name = json.optCleanString("ps").ifEmpty { "$server:$port" }
+        val alterId = json.opt("aid")?.toString()?.trim()?.toIntOrNull() ?: 0
+        val cipher = json.optCleanString("scy")
+            .ifEmpty { json.optCleanString("cipher") }
+            .ifEmpty { json.optCleanString("security") }
+            .ifEmpty { "auto" }
+        val net = json.optCleanString("net").lowercase(Locale.ROOT).ifEmpty { "tcp" }
+        val type = json.optCleanString("type").lowercase(Locale.ROOT)
+        val host = json.optCleanString("host")
+        val path = json.optCleanString("path")
+        val tlsRaw = json.optCleanString("tls").lowercase(Locale.ROOT)
+        val tlsEnabled = tlsRaw == "tls" || tlsRaw == "true" || tlsRaw == "1"
+        val sni = json.optCleanString("sni").ifEmpty { host }
+        val fp = json.optCleanString("fp")
+        val alpnRaw = json.optCleanString("alpn")
+        val skipCertVerify = isTruthy(json.optCleanString("skip-cert-verify")) ||
+            isTruthy(json.optCleanString("allowInsecure")) ||
+            isTruthy(json.optCleanString("insecure"))
+
+        val proxy = linkedMapOf<String, Any?>(
+            "name" to name,
+            "type" to "vmess",
+            "server" to server,
+            "port" to port,
+            "uuid" to uuid,
+            "alterId" to alterId,
+            "cipher" to cipher,
+            "udp" to true,
+        )
+
+        if (tlsEnabled) {
+            proxy["tls"] = true
+            if (sni.isNotEmpty()) {
+                proxy["servername"] = sni
+            }
+            if (skipCertVerify) {
+                proxy["skip-cert-verify"] = true
+            }
+            if (fp.isNotEmpty()) {
+                proxy["client-fingerprint"] = fp
+            }
+            val alpnList = parseAlpn(alpnRaw)
+            if (alpnList.isNotEmpty()) {
+                proxy["alpn"] = alpnList
+            }
+        }
+
+        when (net) {
+            "ws" -> {
+                proxy["network"] = "ws"
+                val wsOpts = linkedMapOf<String, Any?>()
+                wsOpts["path"] = path.ifEmpty { "/" }
+                if (host.isNotEmpty()) {
+                    wsOpts["headers"] = linkedMapOf("Host" to host)
+                }
+                proxy["ws-opts"] = wsOpts
+            }
+            "grpc" -> {
+                proxy["network"] = "grpc"
+                val grpcOpts = linkedMapOf<String, Any?>()
+                if (path.isNotEmpty()) {
+                    grpcOpts["grpc-service-name"] = path
+                }
+                proxy["grpc-opts"] = grpcOpts
+            }
+            "h2", "http" -> {
+                proxy["network"] = "h2"
+                val h2Opts = linkedMapOf<String, Any?>()
+                if (host.isNotEmpty()) {
+                    h2Opts["host"] = host.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                }
+                if (path.isNotEmpty()) {
+                    h2Opts["path"] = path
+                }
+                proxy["h2-opts"] = h2Opts
+            }
+            "tcp" -> {
+                if (type == "http") {
+                    proxy["network"] = "http"
+                    val httpOpts = linkedMapOf<String, Any?>()
+                    if (path.isNotEmpty()) {
+                        httpOpts["path"] = path.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                    }
+                    if (host.isNotEmpty()) {
+                        httpOpts["headers"] = linkedMapOf(
+                            "Host" to host.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                        )
+                    }
+                    proxy["http-opts"] = httpOpts
+                }
+            }
+        }
+
+        return proxy
+    }
+
+    private fun parseVless(raw: String): Map<String, Any?>? {
+        val uri = parseUri(raw) ?: return null
+        val server = uri.host?.trim().orEmpty()
+        val port = uri.port
+        val uuid = uri.userInfo?.trim().orEmpty()
+        if (server.isEmpty() || uuid.isEmpty() || port !in 1..65535) return null
+
+        val name = uri.fragment?.trim().takeUnless { it.isNullOrEmpty() } ?: "$server:$port"
+        val security = uri.getQueryParameter("security")?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val type = uri.getQueryParameter("type")?.trim()?.lowercase(Locale.ROOT)?.ifEmpty { "tcp" } ?: "tcp"
+        val host = uri.getQueryParameter("host")?.trim().orEmpty()
+        val path = uri.getQueryParameter("path")?.trim().orEmpty()
+        val serviceName = uri.getQueryParameter("serviceName")?.trim().orEmpty()
+        val sni = uri.getQueryParameter("sni")?.trim().orEmpty()
+        val fp = uri.getQueryParameter("fp")?.trim().orEmpty()
+        val flow = uri.getQueryParameter("flow")?.trim().orEmpty()
+        val pbk = uri.getQueryParameter("pbk")?.trim().orEmpty()
+        val sid = uri.getQueryParameter("sid")?.trim().orEmpty()
+        val alpnList = parseAlpn(uri.getQueryParameter("alpn").orEmpty())
+        val skipCertVerify = isTruthy(uri.getQueryParameter("allowInsecure")) ||
+            isTruthy(uri.getQueryParameter("insecure"))
+
+        val proxy = linkedMapOf<String, Any?>(
+            "name" to name,
+            "type" to "vless",
+            "server" to server,
+            "port" to port,
+            "uuid" to uuid,
+            "udp" to true,
+        )
+
+        if (flow.isNotEmpty()) {
+            proxy["flow"] = flow
+        }
+
+        if (security == "tls" || security == "reality") {
+            proxy["tls"] = true
+            val servername = sni.ifEmpty { host }
+            if (servername.isNotEmpty()) {
+                proxy["servername"] = servername
+            }
+            if (skipCertVerify) {
+                proxy["skip-cert-verify"] = true
+            }
+            if (fp.isNotEmpty()) {
+                proxy["client-fingerprint"] = fp
+            }
+            if (alpnList.isNotEmpty()) {
+                proxy["alpn"] = alpnList
+            }
+            if (security == "reality" && pbk.isNotEmpty()) {
+                val realityOpts = linkedMapOf<String, Any?>("public-key" to pbk)
+                if (sid.isNotEmpty()) {
+                    realityOpts["short-id"] = sid
+                }
+                proxy["reality-opts"] = realityOpts
+            }
+        }
+
+        when (type) {
+            "ws" -> {
+                proxy["network"] = "ws"
+                val wsOpts = linkedMapOf<String, Any?>()
+                wsOpts["path"] = path.ifEmpty { "/" }
+                if (host.isNotEmpty()) {
+                    wsOpts["headers"] = linkedMapOf("Host" to host)
+                }
+                proxy["ws-opts"] = wsOpts
+            }
+            "grpc" -> {
+                proxy["network"] = "grpc"
+                val grpcOpts = linkedMapOf<String, Any?>()
+                val svc = serviceName.ifEmpty { path }
+                if (svc.isNotEmpty()) {
+                    grpcOpts["grpc-service-name"] = svc
+                }
+                proxy["grpc-opts"] = grpcOpts
+            }
+            "h2", "http" -> {
+                proxy["network"] = "h2"
+                val h2Opts = linkedMapOf<String, Any?>()
+                if (host.isNotEmpty()) {
+                    h2Opts["host"] = host.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                }
+                if (path.isNotEmpty()) {
+                    h2Opts["path"] = path
+                }
+                proxy["h2-opts"] = h2Opts
+            }
+        }
+
+        return proxy
+    }
+
+    private fun parseTrojan(raw: String): Map<String, Any?>? {
+        val uri = parseUri(raw) ?: return null
+        val server = uri.host?.trim().orEmpty()
+        val port = uri.port
+        val password = uri.userInfo?.trim().orEmpty()
+        if (server.isEmpty() || password.isEmpty() || port !in 1..65535) return null
+
+        val name = uri.fragment?.trim().takeUnless { it.isNullOrEmpty() } ?: "$server:$port"
+        val sni = uri.getQueryParameter("sni")?.trim()
+            .takeUnless { it.isNullOrEmpty() }
+            ?: uri.getQueryParameter("peer")?.trim().orEmpty()
+        val host = uri.getQueryParameter("host")?.trim().orEmpty()
+        val path = uri.getQueryParameter("path")?.trim().orEmpty()
+        val serviceName = uri.getQueryParameter("serviceName")?.trim().orEmpty()
+        val type = uri.getQueryParameter("type")?.trim()?.lowercase(Locale.ROOT)?.ifEmpty { "tcp" } ?: "tcp"
+        val fp = uri.getQueryParameter("fp")?.trim().orEmpty()
+        val alpnList = parseAlpn(uri.getQueryParameter("alpn").orEmpty())
+        val skipCertVerify = isTruthy(uri.getQueryParameter("allowInsecure")) ||
+            isTruthy(uri.getQueryParameter("insecure"))
+
+        val proxy = linkedMapOf<String, Any?>(
+            "name" to name,
+            "type" to "trojan",
+            "server" to server,
+            "port" to port,
+            "password" to password,
+            "udp" to true,
+        )
+
+        val resolvedSni = sni.ifEmpty { host }
+        if (resolvedSni.isNotEmpty()) {
+            proxy["sni"] = resolvedSni
+        }
+        if (skipCertVerify) {
+            proxy["skip-cert-verify"] = true
+        }
+        if (fp.isNotEmpty()) {
+            proxy["client-fingerprint"] = fp
+        }
+        if (alpnList.isNotEmpty()) {
+            proxy["alpn"] = alpnList
+        }
+
+        when (type) {
+            "ws" -> {
+                proxy["network"] = "ws"
+                val wsOpts = linkedMapOf<String, Any?>()
+                wsOpts["path"] = path.ifEmpty { "/" }
+                if (host.isNotEmpty()) {
+                    wsOpts["headers"] = linkedMapOf("Host" to host)
+                }
+                proxy["ws-opts"] = wsOpts
+            }
+            "grpc" -> {
+                proxy["network"] = "grpc"
+                val grpcOpts = linkedMapOf<String, Any?>()
+                val svc = serviceName.ifEmpty { path }
+                if (svc.isNotEmpty()) {
+                    grpcOpts["grpc-service-name"] = svc
+                }
+                proxy["grpc-opts"] = grpcOpts
+            }
+        }
+
+        return proxy
+    }
+
+    private fun parseShadowsocks(raw: String): Map<String, Any?>? {
+        val withoutScheme = raw.substring("ss://".length).trim()
+        val fragmentIndex = withoutScheme.indexOf('#')
+        val fragment = if (fragmentIndex >= 0) {
+            Uri.decode(withoutScheme.substring(fragmentIndex + 1)).trim()
+        } else {
+            ""
+        }
+        val mainPart = (if (fragmentIndex >= 0) withoutScheme.substring(0, fragmentIndex) else withoutScheme)
+            .substringBefore('?')
+
+        val (method, password, server, port) = if (mainPart.contains('@')) {
+            val userInfoRaw = mainPart.substringBefore('@')
+            val hostPort = mainPart.substringAfter('@')
+            val hostUri = parseUri("ss://$hostPort") ?: return null
+            val host = hostUri.host?.trim().orEmpty()
+            val p = hostUri.port
+            val cred = if (userInfoRaw.contains(':')) {
+                Uri.decode(userInfoRaw)
+            } else {
+                decodeBase64Lenient(userInfoRaw) ?: return null
+            }
+            val sep = cred.indexOf(':')
+            if (sep <= 0) return null
+            Quad(cred.substring(0, sep), cred.substring(sep + 1), host, p)
+        } else {
+            val decoded = decodeBase64Lenient(mainPart) ?: return null
+            val atIdx = decoded.lastIndexOf('@')
+            if (atIdx <= 0) return null
+            val cred = decoded.substring(0, atIdx)
+            val hostPort = decoded.substring(atIdx + 1)
+            val hostUri = parseUri("ss://$hostPort") ?: return null
+            val sep = cred.indexOf(':')
+            if (sep <= 0) return null
+            Quad(cred.substring(0, sep), cred.substring(sep + 1), hostUri.host?.trim().orEmpty(), hostUri.port)
+        }
+
+        if (method.isEmpty() || server.isEmpty() || port !in 1..65535) return null
+
+        val name = fragment.ifEmpty { "$server:$port" }
+        return linkedMapOf(
+            "name" to name,
+            "type" to "ss",
+            "server" to server,
+            "port" to port,
+            "cipher" to method,
+            "password" to password,
+            "udp" to true,
+        )
+    }
+
+    private fun parseHysteria2(raw: String): Map<String, Any?>? {
+        val uri = parseUri(raw) ?: return null
+        val server = uri.host?.trim().orEmpty()
+        val port = uri.port
+        val password = uri.userInfo?.trim().orEmpty()
+        if (server.isEmpty() || password.isEmpty() || port !in 1..65535) return null
+
+        val name = uri.fragment?.trim().takeUnless { it.isNullOrEmpty() } ?: "$server:$port"
+        val sni = uri.getQueryParameter("sni")?.trim().orEmpty()
+        val obfs = uri.getQueryParameter("obfs")?.trim().orEmpty()
+        val obfsPassword = uri.getQueryParameter("obfs-password")?.trim().orEmpty()
+        val skipCertVerify = isTruthy(uri.getQueryParameter("insecure")) ||
+            isTruthy(uri.getQueryParameter("allowInsecure"))
+
+        val proxy = linkedMapOf<String, Any?>(
+            "name" to name,
+            "type" to "hysteria2",
+            "server" to server,
+            "port" to port,
+            "password" to password,
+        )
+
+        if (sni.isNotEmpty()) {
+            proxy["sni"] = sni
+        }
+        if (skipCertVerify) {
+            proxy["skip-cert-verify"] = true
+        }
+        if (obfs.isNotEmpty() && obfs != "none") {
+            proxy["obfs"] = obfs
+            if (obfsPassword.isNotEmpty()) {
+                proxy["obfs-password"] = obfsPassword
+            }
+        }
+
+        return proxy
+    }
+
+    private fun JSONObject.optCleanString(key: String): String {
+        return if (isNull(key)) "" else optString(key, "").trim()
+    }
+
+    private fun parseUri(raw: String): Uri? {
+        return try {
+            Uri.parse(raw)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun parseAlpn(raw: String): List<String> {
+        return raw.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+    }
+
+    private fun isTruthy(value: String?): Boolean {
+        val normalized = value?.trim()?.lowercase(Locale.ROOT) ?: return false
+        return normalized == "1" || normalized == "true" || normalized == "yes"
+    }
+
+    private fun decodeBase64Lenient(input: String): String? {
+        val cleaned = input.replace("\\s".toRegex(), "")
+            .replace('-', '+')
+            .replace('_', '/')
+        if (cleaned.isEmpty()) return null
+
+        val padded = when (cleaned.length % 4) {
+            2 -> "$cleaned=="
+            3 -> "$cleaned="
+            else -> cleaned
+        }
+
+        return try {
+            String(Base64.decode(padded, Base64.DEFAULT), StandardCharsets.UTF_8)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
+    private fun buildClashYaml(proxies: List<Map<String, Any?>>): String {
+        val sb = StringBuilder()
+        sb.appendLine("mixed-port: 7890")
+        sb.appendLine("allow-lan: false")
+        sb.appendLine("mode: rule")
+        sb.appendLine("log-level: info")
+        sb.appendLine("ipv6: false")
+        sb.appendLine()
+        sb.appendLine("dns:")
+        sb.appendLine("  enable: true")
+        sb.appendLine("  enhanced-mode: fake-ip")
+        sb.appendLine("  fake-ip-range: 198.18.0.1/16")
+        sb.appendLine("  default-nameserver:")
+        sb.appendLine("    - 1.1.1.1")
+        sb.appendLine("    - 8.8.8.8")
+        sb.appendLine("  nameserver:")
+        sb.appendLine("    - 1.1.1.1")
+        sb.appendLine("    - 8.8.8.8")
+        sb.appendLine()
+        sb.appendLine("proxies:")
+        for (proxy in proxies) {
+            val entries = proxy.entries.toList()
+            for ((index, entry) in entries.withIndex()) {
+                val prefix = if (index == 0) "  - " else "    "
+                appendYamlEntry(sb, prefix, "    ", entry.key, entry.value)
+            }
+        }
+        sb.appendLine()
+        sb.appendLine("proxy-groups:")
+        sb.appendLine("  - name: \"PROXY\"")
+        sb.appendLine("    type: select")
+        sb.appendLine("    proxies:")
+        for (proxy in proxies) {
+            sb.appendLine("      - ${yamlQuote(proxy["name"] as String)}")
+        }
+        sb.appendLine("      - DIRECT")
+        sb.appendLine()
+        sb.appendLine("rules:")
+        sb.appendLine("  - MATCH,PROXY")
+        return sb.toString()
+    }
+
+    private fun appendYamlEntry(
+        sb: StringBuilder,
+        firstIndent: String,
+        childIndent: String,
+        key: String,
+        value: Any?,
+    ) {
+        when (value) {
+            null -> Unit
+            is Boolean, is Number -> sb.appendLine("$firstIndent$key: $value")
+            is String -> sb.appendLine("$firstIndent$key: ${yamlQuote(value)}")
+            is List<*> -> {
+                sb.appendLine("$firstIndent$key:")
+                for (item in value) {
+                    if (item is String) {
+                        sb.appendLine("$childIndent  - ${yamlQuote(item)}")
+                    } else if (item != null) {
+                        sb.appendLine("$childIndent  - $item")
+                    }
+                }
+            }
+            is Map<*, *> -> {
+                sb.appendLine("$firstIndent$key:")
+                for ((k, v) in value) {
+                    if (k != null && v != null) {
+                        appendYamlEntry(sb, "$childIndent  ", "$childIndent  ", k.toString(), v)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun yamlQuote(value: String): String {
+        val escaped = value
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+            .replace("\r", "\\r")
+            .replace("\n", "\\n")
+            .replace("\t", "\\t")
+        return "\"$escaped\""
+    }
+
+    private data class Quad(
+        val method: String,
+        val password: String,
+        val server: String,
+        val port: Int,
+    )
+}

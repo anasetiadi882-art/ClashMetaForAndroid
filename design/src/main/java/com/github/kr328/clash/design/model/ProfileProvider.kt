@@ -35,6 +35,25 @@ sealed class ProfileProvider {
         override val icon: Drawable?
             get() = context.getDrawableCompat(R.drawable.baseline_qr_code_scanner)
     }
+
+    class QRImage(private val context: Context) : ProfileProvider() {
+        override val name: String
+            get() = context.getString(R.string.qr_image)
+        override val summary: String
+            get() = context.getString(R.string.import_from_qr_image)
+        override val icon: Drawable?
+            get() = context.getDrawableCompat(R.drawable.ic_baseline_get_app)
+    }
+
+    class UriLink(private val context: Context) : ProfileProvider() {
+        override val name: String
+            get() = context.getString(R.string.uri_link)
+        override val summary: String
+            get() = context.getString(R.string.import_from_uri)
+        override val icon: Drawable?
+            get() = context.getDrawableCompat(R.drawable.ic_baseline_content_copy)
+    }
+
     class External(
         override val name: String,
         override val summary: String,

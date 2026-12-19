@@ -12,6 +12,8 @@ import com.github.kr328.clash.design.MainDesign
 import com.github.kr328.clash.design.ui.ToastDuration
 import com.github.kr328.clash.remote.StatusClient
 import com.github.kr328.clash.service.model.Profile
+import com.github.kr328.clash.util.ProxyProfileImporter
+import com.github.kr328.clash.util.ProxyUriConverter
 import com.github.kr328.clash.util.startClashService
 import com.github.kr328.clash.util.stopClashService
 import com.github.kr328.clash.util.withProfile
@@ -30,7 +32,21 @@ class ExternalControlActivity : Activity(), CoroutineScope by MainScope() {
         when(intent.action) {
             Intent.ACTION_VIEW -> {
                 val uri = intent.data ?: return finish()
+                val scheme = uri.scheme?.lowercase(Locale.getDefault())
+
+                if (scheme != null && scheme in setOf("vmess", "vless", "trojan", "ss", "hy2", "hysteria2")) {
+                    val raw = uri.toString()
+                    importProxyUriAndFinish(raw)
+                    return
+                }
+
                 val url = uri.getQueryParameter("url") ?: return finish()
+                val explicitName = uri.getQueryParameter("name")
+
+                if (ProxyUriConverter.isProxyUri(url)) {
+                    importProxyUriAndFinish(url, explicitName)
+                    return
+                }
 
                 launch {
                     val uuid = withProfile {
@@ -39,7 +55,7 @@ class ExternalControlActivity : Activity(), CoroutineScope by MainScope() {
                             "file" -> Profile.Type.File
                             else -> Profile.Type.Url
                         }
-                        val name = uri.getQueryParameter("name") ?: getString(R.string.new_profile)
+                        val name = explicitName ?: getString(R.string.new_profile)
 
                         val parsedInterval = uri.getQueryParameter("update-interval")?.toLongOrNull() ?: 0L
                         val updateInterval = if (parsedInterval > 0) parsedInterval.coerceAtLeast(15L) else 0L
@@ -76,6 +92,36 @@ class ExternalControlActivity : Activity(), CoroutineScope by MainScope() {
             }
         }
         return finish()
+    }
+
+    private fun importProxyUriAndFinish(raw: String, nameOverride: String? = null) {
+        val converted = ProxyUriConverter.convertToClashConfig(raw, getString(R.string.new_profile))
+        if (converted == null) {
+            Toast.makeText(this, R.string.unsupported_proxy_uri, Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
+
+        launch {
+            try {
+                ProxyProfileImporter.importProxyConfig(this@ExternalControlActivity, converted, nameOverride)
+                val finalName = nameOverride?.trim().takeUnless { it.isNullOrEmpty() } ?: converted.name
+                Toast.makeText(
+                    this@ExternalControlActivity,
+                    getString(R.string.format_profile_imported, finalName),
+                    Toast.LENGTH_LONG
+                ).show()
+                startActivity(ProfilesActivity::class.intent)
+            } catch (e: Exception) {
+                Toast.makeText(
+                    this@ExternalControlActivity,
+                    e.message ?: getString(R.string.unsupported_proxy_uri),
+                    Toast.LENGTH_LONG
+                ).show()
+            } finally {
+                finish()
+            }
+        }
     }
 
     private fun isClashRunning(): Boolean {

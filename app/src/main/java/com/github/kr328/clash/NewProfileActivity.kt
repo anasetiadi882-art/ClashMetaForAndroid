@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import com.github.kr328.clash.common.constants.Intents
@@ -12,9 +13,13 @@ import com.github.kr328.clash.common.util.intent
 import com.github.kr328.clash.common.util.setUUID
 import com.github.kr328.clash.design.NewProfileDesign
 import com.github.kr328.clash.design.R
+import com.github.kr328.clash.design.dialog.requestModelTextInput
 import com.github.kr328.clash.design.model.ProfileProvider
 import com.github.kr328.clash.design.util.showExceptionToast
 import com.github.kr328.clash.service.model.Profile
+import com.github.kr328.clash.util.ProxyProfileImporter
+import com.github.kr328.clash.util.ProxyUriConverter
+import com.github.kr328.clash.util.QrImageDecoder
 import com.github.kr328.clash.util.withProfile
 import io.github.g00fy2.quickie.QRResult
 import io.github.g00fy2.quickie.QRResult.QRError
@@ -34,6 +39,7 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
         get() = this
 
     private val scanLauncher = registerForActivityResult(ScanQRCode(), ::scanResultHandler)
+    private val qrImageLauncher = registerForActivityResult(ActivityResultContracts.GetContent(), ::qrImageResultHandler)
 
     override suspend fun main() {
         val design = NewProfileDesign(this)
@@ -60,7 +66,9 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
                                     is ProfileProvider.Url ->
                                         create(Profile.Type.Url, name)
 
-                                    is ProfileProvider.QR -> {
+                                    is ProfileProvider.QR,
+                                    is ProfileProvider.QRImage,
+                                    is ProfileProvider.UriLink -> {
                                         null
                                     }
 
@@ -92,6 +100,29 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
 
                         is NewProfileDesign.Request.LaunchScanner -> {
                             scanLauncher.launch(null)
+                        }
+
+                        is NewProfileDesign.Request.LaunchQrImagePicker -> {
+                            qrImageLauncher.launch("image/*")
+                        }
+
+                        is NewProfileDesign.Request.LaunchUriInput -> {
+                            val input = requestModelTextInput(
+                                initial = "",
+                                title = getString(R.string.uri_link),
+                                hint = getString(R.string.paste_proxy_uri_hint),
+                                error = getString(R.string.unsupported_proxy_uri),
+                                validator = {
+                                    it.isBlank() ||
+                                        ProxyUriConverter.isProxyUri(it) ||
+                                        it.trim().startsWith("https://", ignoreCase = true) ||
+                                        it.trim().startsWith("http://", ignoreCase = true)
+                                },
+                            )
+
+                            if (input.isNotBlank()) {
+                                createProfileFromText(input)
+                            }
                         }
                     }
                 }
@@ -163,7 +194,9 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
             listOf(
                 ProfileProvider.File(self),
                 ProfileProvider.Url(self),
-                ProfileProvider.QR(self)
+                ProfileProvider.QR(self),
+                ProfileProvider.QRImage(self),
+                ProfileProvider.UriLink(self),
             ) + providers
         }
     }
@@ -172,10 +205,10 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
         lifecycleScope.launch {
             when (result) {
                 is QRSuccess -> {
-                    val url = result.content.rawValue
+                    val content = result.content.rawValue
                         ?: result.content.rawBytes?.let { String(it) }.orEmpty()
 
-                    createProfileByQrCode(url)
+                    createProfileFromText(content)
                 }
 
                 QRUserCanceled -> {}
@@ -185,16 +218,66 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
         }
     }
 
-    private suspend fun createProfileByQrCode(url: String) {
-        withProfile {
-            launchProperties(
-                create(
-                    type = Profile.Type.Url,
-                    name = getString(R.string.new_profile),
-                    url,
-                )
-            )
+    private fun qrImageResultHandler(uri: Uri?) {
+        if (uri == null) return
+
+        lifecycleScope.launch {
+            try {
+                val decoded = QrImageDecoder.decodeFromUri(self, uri)
+                if (decoded.isNullOrBlank()) {
+                    design?.showExceptionToast(getString(R.string.qr_code_not_found))
+                } else {
+                    createProfileFromText(decoded)
+                }
+            } catch (e: Exception) {
+                design?.showExceptionToast(e)
+            }
         }
+    }
+
+    private suspend fun createProfileFromText(raw: String) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            design?.showExceptionToast(getString(R.string.unsupported_proxy_uri))
+            return
+        }
+
+        if (ProxyUriConverter.isProxyUri(trimmed)) {
+            val converted = ProxyUriConverter.convertToClashConfig(trimmed, getString(R.string.new_profile))
+            if (converted == null) {
+                design?.showExceptionToast(getString(R.string.unsupported_proxy_uri))
+                return
+            }
+
+            try {
+                ProxyProfileImporter.importProxyConfig(self, converted)
+                Toast.makeText(
+                    self,
+                    getString(R.string.format_profile_imported, converted.name),
+                    Toast.LENGTH_LONG
+                ).show()
+                setResult(Activity.RESULT_OK)
+                finish()
+            } catch (e: Exception) {
+                design?.showExceptionToast(e)
+            }
+            return
+        }
+
+        if (trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {
+            withProfile {
+                launchProperties(
+                    create(
+                        type = Profile.Type.Url,
+                        name = getString(R.string.new_profile),
+                        trimmed,
+                    )
+                )
+            }
+            return
+        }
+
+        design?.showExceptionToast(getString(R.string.unsupported_proxy_uri))
     }
 
 }

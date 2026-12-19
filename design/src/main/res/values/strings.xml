@@ -44,6 +44,14 @@
     <string name="qr" translatable="false">QR Code</string>
     <string name="import_from_url">Import from URL</string>
     <string name="import_from_qr">Import from QR Code</string>
+    <string name="qr_image" translatable="false">QR Image</string>
+    <string name="import_from_qr_image">Import QR from Gallery / Screenshot</string>
+    <string name="uri_link" translatable="false">Proxy Link / URI</string>
+    <string name="import_from_uri">Paste vmess://, vless://, trojan://, ss://, or hy2://</string>
+    <string name="paste_proxy_uri_hint">vmess://... (one or more lines)</string>
+    <string name="qr_code_not_found">No QR code found in the selected image.</string>
+    <string name="unsupported_proxy_uri">Unsupported or invalid proxy link.</string>
+    <string name="format_profile_imported">%s imported</string>
     <string name="external">External</string>
     <string name="format_type_unsaved">%s (Unsaved)</string>
 

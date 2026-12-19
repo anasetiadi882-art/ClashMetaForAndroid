@@ -32,6 +32,12 @@
         <variable
             name="sshMode"
             type="boolean" />
+        <variable
+            name="sshConfigSummary"
+            type="String" />
+        <variable
+            name="sshLogSummary"
+            type="String" />
 
         <import type="android.view.View" />
     </data>
@@ -164,212 +170,35 @@
                     app:icon="@drawable/ic_baseline_swap_vertical_circle"
                     app:text="@string/providers" />
 
-                <!-- Inline Dark Tunnel SSH Mode Card -->
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/ssh_panel_card"
+                <!-- Compact Dark Tunnel SSH Cards matching Tap to start & Profile -->
+                <com.github.kr328.clash.design.view.LargeActionCard
+                    android:id="@+id/ssh_config_card"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginVertical="@dimen/main_card_margin_vertical"
+                    android:onClick="@{() -> self.openSshConfigDialog()}"
                     android:visibility="@{sshMode ? View.VISIBLE : View.GONE}"
-                    app:cardBackgroundColor="?attr/colorSurface"
-                    app:cardCornerRadius="@dimen/large_action_card_radius"
-                    app:cardElevation="@dimen/large_action_card_elevation">
+                    app:icon="@drawable/ic_baseline_vpn_lock"
+                    app:subtext="@{sshConfigSummary}"
+                    app:text="@string/ssh_card_title" />
 
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:padding="16dp">
-
-                        <TextView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:text="@string/ssh_card_title"
-                            android:textAppearance="@style/TextAppearance.MaterialComponents.Body1"
-                            android:textStyle="bold" />
-
-                        <TextView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
-                            android:alpha="0.7"
-                            android:text="@string/ssh_mode_label"
-                            android:textAppearance="@style/TextAppearance.MaterialComponents.Caption" />
-
-                        <Spinner
-                            android:id="@+id/ssh_mode_spinner"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp" />
-
-                        <com.google.android.material.switchmaterial.SwitchMaterial
-                            android:id="@+id/ssh_enhanced_switch"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:checked="true"
-                            android:text="@string/ssh_enhanced_label" />
-
-                        <com.google.android.material.textfield.TextInputLayout
-                            android:id="@+id/ssh_target_layout"
-                            style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:hint="@string/ssh_target_hint"
-                            app:errorEnabled="true">
-
-                            <com.google.android.material.textfield.TextInputEditText
-                                android:id="@+id/ssh_target_input"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:singleLine="true" />
-                        </com.google.android.material.textfield.TextInputLayout>
-
-                        <com.google.android.material.textfield.TextInputLayout
-                            android:id="@+id/ssh_proxy_layout"
-                            style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:hint="@string/ssh_proxy_hint"
-                            app:errorEnabled="true">
-
-                            <com.google.android.material.textfield.TextInputEditText
-                                android:id="@+id/ssh_proxy_input"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:singleLine="true" />
-                        </com.google.android.material.textfield.TextInputLayout>
-
-                        <com.google.android.material.textfield.TextInputLayout
-                            android:id="@+id/ssh_sni_layout"
-                            style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:hint="@string/ssh_sni_hint"
-                            android:visibility="gone">
-
-                            <com.google.android.material.textfield.TextInputEditText
-                                android:id="@+id/ssh_sni_input"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:singleLine="true" />
-                        </com.google.android.material.textfield.TextInputLayout>
-
-                        <com.google.android.material.textfield.TextInputLayout
-                            android:id="@+id/ssh_payload_layout"
-                            style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:hint="@string/ssh_payload_hint">
-
-                            <com.google.android.material.textfield.TextInputEditText
-                                android:id="@+id/ssh_payload_input"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:gravity="top|start"
-                                android:inputType="textMultiLine"
-                                android:maxLines="6"
-                                android:minLines="3" />
-                        </com.google.android.material.textfield.TextInputLayout>
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/ssh_apply_button"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="12dp"
-                            android:onClick="@{() -> self.applySshConfig()}"
-                            android:text="@string/ssh_apply_save"
-                            android:textAllCaps="false" />
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
-
-                <!-- Dark Tunnel style SSH Connection Log -->
-                <com.google.android.material.card.MaterialCardView
+                <com.github.kr328.clash.design.view.LargeActionCard
                     android:id="@+id/ssh_log_card"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginVertical="@dimen/main_card_margin_vertical"
+                    android:onClick="@{() -> self.openSshLogDialog()}"
                     android:visibility="@{sshMode ? View.VISIBLE : View.GONE}"
-                    app:cardBackgroundColor="#121216"
-                    app:cardCornerRadius="@dimen/large_action_card_radius"
-                    app:cardElevation="@dimen/large_action_card_elevation">
+                    app:icon="@drawable/ic_baseline_assignment"
+                    app:subtext="@{sshLogSummary}"
+                    app:text="@string/ssh_log_title" />
 
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical">
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal"
-                            android:paddingStart="12dp"
-                            android:paddingTop="8dp"
-                            android:paddingEnd="8dp"
-                            android:paddingBottom="6dp">
-
-                            <TextView
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:text="@string/ssh_log_title"
-                                android:textColor="#E5E7EB"
-                                android:textSize="13sp"
-                                android:textStyle="bold" />
-
-                            <ImageView
-                                android:id="@+id/ssh_log_clear"
-                                android:layout_width="32dp"
-                                android:layout_height="32dp"
-                                android:background="?attr/selectableItemBackgroundBorderless"
-                                android:clickable="true"
-                                android:contentDescription="@string/ssh_log_clear"
-                                android:focusable="true"
-                                android:onClick="@{() -> self.clearSshLog()}"
-                                android:padding="6dp"
-                                android:src="@drawable/ic_baseline_delete"
-                                android:tint="#9CA3AF" />
-                        </LinearLayout>
-
-                        <View
-                            android:layout_width="match_parent"
-                            android:layout_height="1dp"
-                            android:background="#26262E" />
-
-                        <ScrollView
-                            android:id="@+id/ssh_log_scroll"
-                            android:layout_width="match_parent"
-                            android:layout_height="340dp"
-                            android:clipToPadding="false"
-                            android:padding="10dp"
-                            android:scrollbars="vertical">
-
-                            <TextView
-                                android:id="@+id/ssh_log_text"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:fontFamily="monospace"
-                                android:lineSpacingExtra="2dp"
-                                android:text="@string/ssh_log_empty"
-                                android:textColor="#D1D5DB"
-                                android:textIsSelectable="true"
-                                android:textSize="11.5sp" />
-                        </ScrollView>
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
-
-                <!-- XL Quota Dashboard Section (only in V2ray mode) -->
+                <!-- XL Quota Dashboard Section (available in both V2ray and Mode SSH) -->
                 <LinearLayout
                     android:id="@+id/xl_dashboard_section"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:visibility="@{!sshMode ? View.VISIBLE : View.GONE}">
+                    android:orientation="vertical">
 
                 <!-- XL Account Selector (left + dropdown) and Refresh (right) -->
                 <LinearLayout

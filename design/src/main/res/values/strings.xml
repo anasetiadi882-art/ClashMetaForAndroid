@@ -444,4 +444,8 @@
     <string name="ssh_log_title">Log Koneksi SSH</string>
     <string name="ssh_log_clear">Hapus log</string>
     <string name="ssh_log_empty">Belum ada log koneksi. Tekan Tap to start untuk menguji koneksi SSH.</string>
+    <string name="ssh_config_empty_summary">Belum diatur — ketuk untuk isi konfigurasi</string>
+    <string name="ssh_log_empty_summary">Belum ada log — ketuk untuk lihat</string>
+    <string name="ssh_log_copy">Salin</string>
+    <string name="ssh_log_copied">Log disalin ke clipboard</string>
 </resources>

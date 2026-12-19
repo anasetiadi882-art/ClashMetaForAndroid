@@ -405,6 +405,7 @@ class MainActivity : BaseActivity<MainDesign>() {
             }
 
             setManagedSshProfileUuid(newUuid)
+            design.setSshForm(form)
             design.fetch()
 
             if (showSuccessToast) {

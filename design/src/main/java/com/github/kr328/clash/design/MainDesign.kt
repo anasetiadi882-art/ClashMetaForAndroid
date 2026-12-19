@@ -1,18 +1,25 @@
 package com.github.kr328.clash.design
 
-import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.text.InputType
 import android.text.Spannable
 import android.text.SpannableStringBuilder
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.view.Menu
-import android.view.MotionEvent
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.PopupMenu
 import com.github.kr328.clash.core.model.TunnelState
 import com.github.kr328.clash.core.util.trafficTotal
@@ -25,6 +32,10 @@ import com.github.kr328.clash.design.model.XlQuotaBenefit
 import com.github.kr328.clash.design.util.layoutInflater
 import com.github.kr328.clash.design.util.resolveThemedColor
 import com.github.kr328.clash.design.util.root
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.switchmaterial.SwitchMaterial
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.NumberFormat
@@ -52,8 +63,16 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
         .inflate(context.layoutInflater, context.root, false)
 
     private var currentXlState: XlDashboardState = XlDashboardState()
+    private var currentSshForm: SshFormState = SshFormState()
+    private var currentSshLogs: List<String> = emptyList()
     private var sshModeEnabled: Boolean = false
     private var updatingModeToggle: Boolean = false
+    private var activeSshDialog: AlertDialog? = null
+    private var activeDialogTargetLayout: TextInputLayout? = null
+    private var activeDialogProxyLayout: TextInputLayout? = null
+    private var activeLogDialog: AlertDialog? = null
+    private var activeLogDialogText: TextView? = null
+    private var activeLogDialogScroll: ScrollView? = null
 
     override val root: View
         get() = binding.root
@@ -110,159 +129,184 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
 
     suspend fun setSshForm(form: SshFormState) {
         withContext(Dispatchers.Main) {
-            val safeModeIndex = form.modeIndex.coerceIn(0, 3)
-            binding.sshTargetInput.setText(form.target)
-            binding.sshProxyInput.setText(form.proxy)
-            binding.sshSniInput.setText(form.sni)
-            binding.sshPayloadInput.setText(form.payload)
-            binding.sshEnhancedSwitch.isChecked = form.enhanced
-            binding.sshModeSpinner.setSelection(safeModeIndex)
-            updateSshFieldVisibility(safeModeIndex)
-            binding.sshTargetLayout.error = null
-            binding.sshProxyLayout.error = null
+            currentSshForm = form
+            binding.sshConfigSummary = formatSshConfigSummary(form)
+            activeSshDialog?.takeIf { it.isShowing }?.dismiss()
         }
     }
 
     suspend fun getSshForm(): SshFormState {
         return withContext(Dispatchers.Main) {
-            readCurrentSshForm()
+            currentSshForm
         }
     }
 
     suspend fun showSshFormError(targetError: String?, proxyError: String?) {
         withContext(Dispatchers.Main) {
-            binding.sshTargetLayout.error = targetError
-            binding.sshProxyLayout.error = proxyError
+            if (activeSshDialog?.isShowing == true) {
+                activeDialogTargetLayout?.error = targetError
+                activeDialogProxyLayout?.error = proxyError
+            } else if (targetError != null || proxyError != null) {
+                showSshConfigDialogInternal(targetError, proxyError)
+            }
         }
-    }
-
-    private fun readCurrentSshForm(): SshFormState {
-        return SshFormState(
-            target = binding.sshTargetInput.text?.toString().orEmpty(),
-            proxy = binding.sshProxyInput.text?.toString().orEmpty(),
-            sni = binding.sshSniInput.text?.toString().orEmpty(),
-            payload = binding.sshPayloadInput.text?.toString().orEmpty(),
-            modeIndex = binding.sshModeSpinner.selectedItemPosition.coerceIn(0, 3),
-            enhanced = binding.sshEnhancedSwitch.isChecked,
-        )
-    }
-
-    private fun updateSshFieldVisibility(position: Int) {
-        // 0: Proxy -> Target, 1: Direct, 2: SSL/SNI, 3: SSL + Payload/WS
-        binding.sshProxyLayout.visibility = if (position == 1) View.GONE else View.VISIBLE
-        binding.sshSniLayout.visibility = if (position == 2 || position == 3) View.VISIBLE else View.GONE
-        binding.sshPayloadLayout.visibility = if (position == 2) View.GONE else View.VISIBLE
-        binding.sshEnhancedSwitch.visibility = if (position == 2) View.GONE else View.VISIBLE
     }
 
     suspend fun setSshLogs(lines: List<String>) {
         withContext(Dispatchers.Main) {
-            if (lines.isEmpty()) {
-                binding.sshLogText.text = context.getString(R.string.ssh_log_empty)
-                return@withContext
+            currentSshLogs = lines
+            binding.sshLogSummary = formatSshLogSummary(lines)
+            val dialogText = activeLogDialogText
+            val dialogScroll = activeLogDialogScroll
+            if (activeLogDialog?.isShowing == true && dialogText != null) {
+                dialogText.text = formatSshLogsCharSequence(lines)
+                dialogScroll?.post {
+                    dialogScroll.fullScroll(View.FOCUS_DOWN)
+                }
+            }
+        }
+    }
+
+    private fun formatSshConfigSummary(form: SshFormState): String {
+        val rawTarget = form.target.trim()
+        if (rawTarget.isEmpty()) {
+            return context.getString(R.string.ssh_config_empty_summary)
+        }
+        val hostPart = rawTarget.removePrefix("ssh://").substringBefore('@').ifBlank { rawTarget }
+        val modeShort = when (form.modeIndex.coerceIn(0, 3)) {
+            1 -> "Direct"
+            2 -> "SSL/SNI"
+            3 -> "SSL+Payload"
+            else -> "Proxy"
+        }
+        val enhancedSuffix = if (form.enhanced && form.modeIndex != 2) " • Enhanced" else ""
+        return "$hostPart • $modeShort$enhancedSuffix"
+    }
+
+    private fun formatSshLogSummary(lines: List<String>): String {
+        if (lines.isEmpty()) {
+            return context.getString(R.string.ssh_log_empty_summary)
+        }
+        val pingLine = lines.lastOrNull { it.contains("HTTP Ping", ignoreCase = true) }
+        val connectedLine = lines.lastOrNull {
+            val body = stripLogTimestamp(it)
+            body.equals("Connected", ignoreCase = true)
+        }
+        if (pingLine != null && connectedLine != null) {
+            return "Connected • ${stripLogTimestamp(pingLine)}"
+        }
+        val latest = stripLogTimestamp(lines.last())
+        return latest.take(64).let { if (latest.length > 64) "$it..." else it }
+    }
+
+    private fun stripLogTimestamp(line: String): String {
+        if (line.startsWith("[") && line.indexOf(']') in 2..12) {
+            return line.substring(line.indexOf(']') + 1).trim()
+        }
+        return line.trim()
+    }
+
+    private fun formatSshLogsCharSequence(lines: List<String>): CharSequence {
+        if (lines.isEmpty()) {
+            return context.getString(R.string.ssh_log_empty)
+        }
+
+        val colorTimestamp = Color.parseColor("#8E8E93")
+        val colorNormal = Color.parseColor("#E5E7EB")
+        val colorConnected = Color.parseColor("#4ADE80")
+        val colorError = Color.parseColor("#F87171")
+
+        val ssb = SpannableStringBuilder()
+        lines.forEachIndexed { idx, raw ->
+            if (idx > 0) ssb.append('\n')
+            val start = ssb.length
+            ssb.append(raw)
+            val end = ssb.length
+
+            val bodyStart = if (raw.startsWith("[") && raw.indexOf(']') in 2..12) {
+                val bracketEnd = raw.indexOf(']') + 1
+                ssb.setSpan(
+                    ForegroundColorSpan(colorTimestamp),
+                    start,
+                    start + bracketEnd,
+                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+                (start + bracketEnd + 1).coerceAtMost(end)
+            } else {
+                start
             }
 
-            val colorTimestamp = Color.parseColor("#8E8E93")
-            val colorNormal = Color.parseColor("#E5E7EB")
-            val colorConnected = Color.parseColor("#4ADE80")
-            val colorError = Color.parseColor("#F87171")
-
-            val ssb = SpannableStringBuilder()
-            lines.forEachIndexed { idx, raw ->
-                if (idx > 0) ssb.append('\n')
-                val start = ssb.length
-                ssb.append(raw)
-                val end = ssb.length
-
-                val bodyStart = if (raw.startsWith("[") && raw.indexOf(']') in 2..12) {
-                    val bracketEnd = raw.indexOf(']') + 1
-                    ssb.setSpan(
-                        ForegroundColorSpan(colorTimestamp),
-                        start,
-                        start + bracketEnd,
-                        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
-                    )
-                    (start + bracketEnd + 1).coerceAtMost(end)
-                } else {
-                    start
-                }
-
-                if (bodyStart < end) {
-                    val bodyText = raw.substring((bodyStart - start).coerceAtLeast(0))
-                    val lower = bodyText.lowercase(Locale.ROOT)
-                    when {
-                        bodyText.startsWith("Connected", ignoreCase = true) ||
-                            bodyText.startsWith("Auth complete", ignoreCase = true) ||
-                            bodyText.contains("101 Switching Protocols") -> {
+            if (bodyStart < end) {
+                val bodyText = raw.substring((bodyStart - start).coerceAtLeast(0))
+                val lower = bodyText.lowercase(Locale.ROOT)
+                when {
+                    bodyText.startsWith("Connected", ignoreCase = true) ||
+                        bodyText.startsWith("Auth complete", ignoreCase = true) ||
+                        bodyText.contains("101 Switching Protocols") -> {
+                        ssb.setSpan(
+                            ForegroundColorSpan(colorConnected),
+                            bodyStart,
+                            end,
+                            Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+                        )
+                        if (bodyText.startsWith("Connected", ignoreCase = true)) {
                             ssb.setSpan(
-                                ForegroundColorSpan(colorConnected),
-                                bodyStart,
-                                end,
-                                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
-                            )
-                            if (bodyText.startsWith("Connected", ignoreCase = true)) {
-                                ssb.setSpan(
-                                    StyleSpan(Typeface.BOLD),
-                                    bodyStart,
-                                    end,
-                                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
-                                )
-                            }
-                        }
-                        bodyText.startsWith("HTTP Ping", ignoreCase = true) -> {
-                            ssb.setSpan(
-                                ForegroundColorSpan(colorNormal),
-                                bodyStart,
-                                end,
-                                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
-                            )
-                            val parenStart = bodyText.lastIndexOf('(')
-                            val parenEnd = bodyText.lastIndexOf(')')
-                            if (parenStart >= 0 && parenEnd > parenStart) {
-                                ssb.setSpan(
-                                    ForegroundColorSpan(colorError),
-                                    bodyStart + parenStart,
-                                    bodyStart + parenEnd + 1,
-                                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
-                                )
-                            }
-                        }
-                        lower.contains("disconnected") ||
-                            lower.contains("failed") ||
-                            lower.contains("error") ||
-                            lower.contains("gagal") -> {
-                            ssb.setSpan(
-                                ForegroundColorSpan(colorError),
-                                bodyStart,
-                                end,
-                                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
-                            )
-                            if (lower.startsWith("disconnected")) {
-                                ssb.setSpan(
-                                    StyleSpan(Typeface.BOLD),
-                                    bodyStart,
-                                    end,
-                                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
-                                )
-                            }
-                        }
-                        else -> {
-                            ssb.setSpan(
-                                ForegroundColorSpan(colorNormal),
+                                StyleSpan(Typeface.BOLD),
                                 bodyStart,
                                 end,
                                 Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
                             )
                         }
                     }
+                    bodyText.startsWith("HTTP Ping", ignoreCase = true) -> {
+                        ssb.setSpan(
+                            ForegroundColorSpan(colorNormal),
+                            bodyStart,
+                            end,
+                            Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+                        )
+                        val parenStart = bodyText.lastIndexOf('(')
+                        val parenEnd = bodyText.lastIndexOf(')')
+                        if (parenStart >= 0 && parenEnd > parenStart) {
+                            ssb.setSpan(
+                                ForegroundColorSpan(colorError),
+                                bodyStart + parenStart,
+                                bodyStart + parenEnd + 1,
+                                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+                            )
+                        }
+                    }
+                    lower.contains("disconnected") ||
+                        lower.contains("failed") ||
+                        lower.contains("error") ||
+                        lower.contains("gagal") -> {
+                        ssb.setSpan(
+                            ForegroundColorSpan(colorError),
+                            bodyStart,
+                            end,
+                            Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+                        )
+                        if (lower.startsWith("disconnected")) {
+                            ssb.setSpan(
+                                StyleSpan(Typeface.BOLD),
+                                bodyStart,
+                                end,
+                                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+                            )
+                        }
+                    }
+                    else -> {
+                        ssb.setSpan(
+                            ForegroundColorSpan(colorNormal),
+                            bodyStart,
+                            end,
+                            Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+                        )
+                    }
                 }
             }
-
-            binding.sshLogText.text = ssb
-            binding.sshLogScroll.post {
-                binding.sshLogScroll.fullScroll(View.FOCUS_DOWN)
-            }
         }
+        return ssb
     }
 
     suspend fun setXlState(state: XlDashboardState) {
@@ -372,26 +416,8 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
 
         binding.colorClashStarted = context.resolveThemedColor(com.google.android.material.R.attr.colorPrimary)
         binding.colorClashStopped = context.resolveThemedColor(R.attr.colorClashStopped)
-
-        val sshModes = listOf(
-            context.getString(R.string.ssh_mode_proxy_target),
-            context.getString(R.string.ssh_mode_direct),
-            context.getString(R.string.ssh_mode_ssl_sni),
-            context.getString(R.string.ssh_mode_ssl_payload),
-        )
-        binding.sshModeSpinner.adapter = ArrayAdapter(
-            context,
-            android.R.layout.simple_spinner_dropdown_item,
-            sshModes,
-        )
-        binding.sshModeSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                updateSshFieldVisibility(position)
-            }
-
-            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-        }
-        updateSshFieldVisibility(0)
+        binding.sshConfigSummary = context.getString(R.string.ssh_config_empty_summary)
+        binding.sshLogSummary = context.getString(R.string.ssh_log_empty_summary)
 
         binding.mainModeToggle.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked || updatingModeToggle) return@addOnButtonCheckedListener
@@ -399,21 +425,6 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
             if (targetSsh != sshModeEnabled) {
                 requests.trySend(Request.SwitchMainMode(targetSsh))
             }
-        }
-
-        configureSshLogScrollTouch()
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    private fun configureSshLogScrollTouch() {
-        binding.sshLogScroll.setOnTouchListener { v, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
-                    v.parent?.requestDisallowInterceptTouchEvent(true)
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                    v.parent?.requestDisallowInterceptTouchEvent(false)
-            }
-            false
         }
     }
 
@@ -437,10 +448,230 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
         requests.trySend(Request.OpenSettings)
     }
 
-    fun applySshConfig() {
-        binding.sshTargetLayout.error = null
-        binding.sshProxyLayout.error = null
-        requests.trySend(Request.ApplySshConfig(readCurrentSshForm()))
+    fun openSshConfigDialog() {
+        showSshConfigDialogInternal(initialTargetError = null, initialProxyError = null)
+    }
+
+    fun openSshLogDialog() {
+        activeLogDialog?.takeIf { it.isShowing }?.dismiss()
+
+        val density = context.resources.displayMetrics.density
+        val pad = (12 * density).toInt()
+        val scroll = ScrollView(context).apply {
+            setBackgroundColor(Color.parseColor("#121216"))
+            setPadding(pad, pad, pad, pad)
+        }
+        val textView = TextView(context).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 11.5f
+            setLineSpacing(2f * density, 1f)
+            setTextColor(Color.parseColor("#D1D5DB"))
+            setTextIsSelectable(true)
+            text = formatSshLogsCharSequence(currentSshLogs)
+        }
+        scroll.addView(textView)
+
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val outer = (16 * density).toInt()
+            setPadding(outer, (8 * density).toInt(), outer, 0)
+            addView(
+                scroll,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    (340 * density).toInt(),
+                ),
+            )
+        }
+
+        val dialog = MaterialAlertDialogBuilder(context)
+            .setTitle(R.string.ssh_log_title)
+            .setView(container)
+            .setPositiveButton(R.string.close, null)
+            .setNeutralButton(R.string.delete, null)
+            .setNegativeButton(R.string.ssh_log_copy, null)
+            .create()
+
+        activeLogDialog = dialog
+        activeLogDialogText = textView
+        activeLogDialogScroll = scroll
+
+        dialog.setOnShowListener {
+            scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                requests.trySend(Request.ClearSshLog)
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                val content = if (currentSshLogs.isEmpty()) {
+                    context.getString(R.string.ssh_log_empty)
+                } else {
+                    currentSshLogs.joinToString("\n")
+                }
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("Rzk Store SSH Log", content))
+                Toast.makeText(context, R.string.ssh_log_copied, Toast.LENGTH_SHORT).show()
+            }
+        }
+        dialog.setOnDismissListener {
+            if (activeLogDialog === dialog) {
+                activeLogDialog = null
+                activeLogDialogText = null
+                activeLogDialogScroll = null
+            }
+        }
+        dialog.show()
+    }
+
+    private fun showSshConfigDialogInternal(
+        initialTargetError: String?,
+        initialProxyError: String?,
+    ) {
+        activeSshDialog?.takeIf { it.isShowing }?.dismiss()
+
+        val density = context.resources.displayMetrics.density
+        val pad = (20 * density).toInt()
+        val gap = (10 * density).toInt()
+
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, pad / 2)
+        }
+
+        fun makeInput(
+            hintRes: Int,
+            singleLine: Boolean = true,
+            minLines: Int = 1,
+        ): Pair<TextInputLayout, TextInputEditText> {
+            val edit = TextInputEditText(context).apply {
+                if (singleLine) {
+                    isSingleLine = true
+                } else {
+                    isSingleLine = false
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    this.minLines = minLines
+                    maxLines = 6
+                }
+            }
+            val layout = TextInputLayout(context).apply {
+                boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+                hint = context.getString(hintRes)
+                isErrorEnabled = true
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    topMargin = gap
+                }
+                addView(edit)
+            }
+            return layout to edit
+        }
+
+        val modeLabel = TextView(context).apply {
+            text = context.getString(R.string.ssh_mode_label)
+            setPadding(0, 0, 0, (4 * density).toInt())
+        }
+        val sshModes = listOf(
+            context.getString(R.string.ssh_mode_proxy_target),
+            context.getString(R.string.ssh_mode_direct),
+            context.getString(R.string.ssh_mode_ssl_sni),
+            context.getString(R.string.ssh_mode_ssl_payload),
+        )
+        val initialMode = currentSshForm.modeIndex.coerceIn(0, 3)
+        val modeSpinner = Spinner(context).apply {
+            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, sshModes)
+            setSelection(initialMode)
+        }
+
+        val enhancedSwitch = SwitchMaterial(context).apply {
+            text = context.getString(R.string.ssh_enhanced_label)
+            isChecked = currentSshForm.enhanced
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = gap / 2
+            }
+        }
+
+        val (targetLayout, targetEdit) = makeInput(R.string.ssh_target_hint)
+        val (proxyLayout, proxyEdit) = makeInput(R.string.ssh_proxy_hint)
+        val (sniLayout, sniEdit) = makeInput(R.string.ssh_sni_hint)
+        val (payloadLayout, payloadEdit) = makeInput(
+            R.string.ssh_payload_hint,
+            singleLine = false,
+            minLines = 3,
+        )
+
+        targetEdit.setText(currentSshForm.target)
+        proxyEdit.setText(currentSshForm.proxy)
+        sniEdit.setText(currentSshForm.sni)
+        payloadEdit.setText(currentSshForm.payload)
+        targetLayout.error = initialTargetError
+        proxyLayout.error = initialProxyError
+
+        fun updateDialogVisibility(position: Int) {
+            proxyLayout.visibility = if (position == 1) View.GONE else View.VISIBLE
+            sniLayout.visibility = if (position == 2 || position == 3) View.VISIBLE else View.GONE
+            payloadLayout.visibility = if (position == 2) View.GONE else View.VISIBLE
+            enhancedSwitch.visibility = if (position == 2) View.GONE else View.VISIBLE
+        }
+
+        modeSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                updateDialogVisibility(position)
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+        updateDialogVisibility(initialMode)
+
+        root.addView(modeLabel)
+        root.addView(modeSpinner)
+        root.addView(enhancedSwitch)
+        root.addView(targetLayout)
+        root.addView(proxyLayout)
+        root.addView(sniLayout)
+        root.addView(payloadLayout)
+
+        val scroll = ScrollView(context).apply {
+            addView(root)
+        }
+
+        val dialog = MaterialAlertDialogBuilder(context)
+            .setTitle(R.string.ssh_card_title)
+            .setView(scroll)
+            .setPositiveButton(R.string.ssh_apply_save, null)
+            .setNegativeButton(R.string.cancel, null)
+            .create()
+
+        activeSshDialog = dialog
+        activeDialogTargetLayout = targetLayout
+        activeDialogProxyLayout = proxyLayout
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                targetLayout.error = null
+                proxyLayout.error = null
+                val updated = SshFormState(
+                    target = targetEdit.text?.toString().orEmpty(),
+                    proxy = proxyEdit.text?.toString().orEmpty(),
+                    sni = sniEdit.text?.toString().orEmpty(),
+                    payload = payloadEdit.text?.toString().orEmpty(),
+                    modeIndex = modeSpinner.selectedItemPosition.coerceIn(0, 3),
+                    enhanced = enhancedSwitch.isChecked,
+                )
+                requests.trySend(Request.ApplySshConfig(updated))
+            }
+        }
+        dialog.setOnDismissListener {
+            if (activeSshDialog === dialog) {
+                activeSshDialog = null
+                activeDialogTargetLayout = null
+                activeDialogProxyLayout = null
+            }
+        }
+        dialog.show()
     }
 
     fun clearSshLog() {

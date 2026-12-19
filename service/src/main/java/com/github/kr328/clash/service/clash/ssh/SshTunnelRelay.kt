@@ -145,8 +145,6 @@ class SshTunnelRelay(private val context: Context) {
         hasClientActivity = true
         try {
             client.tcpNoDelay = true
-            client.receiveBufferSize = SOCKET_BUFFER_SIZE
-            client.sendBufferSize = SOCKET_BUFFER_SIZE
 
             val usingProxy = when (spec.mode) {
                 MODE_PROXY_PAYLOAD -> spec.proxyHost.isNotBlank()
@@ -185,8 +183,6 @@ class SshTunnelRelay(private val context: Context) {
                 }
             }
             rawSocket.tcpNoDelay = true
-            rawSocket.receiveBufferSize = SOCKET_BUFFER_SIZE
-            rawSocket.sendBufferSize = SOCKET_BUFFER_SIZE
             rawSocket.connect(InetSocketAddress(resolvedAddr, connectPort), CONNECT_TIMEOUT_MS)
             SshTunnelLog.append(context, "TCP connected to $connectHost:$connectPort")
 

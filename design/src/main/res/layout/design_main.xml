@@ -341,12 +341,11 @@
                             android:layout_height="1dp"
                             android:background="#26262E" />
 
-                        <androidx.core.widget.NestedScrollView
+                        <ScrollView
                             android:id="@+id/ssh_log_scroll"
                             android:layout_width="match_parent"
                             android:layout_height="220dp"
                             android:clipToPadding="false"
-                            android:nestedScrollingEnabled="true"
                             android:padding="10dp"
                             android:scrollbars="vertical">
 
@@ -360,7 +359,7 @@
                                 android:textColor="#D1D5DB"
                                 android:textIsSelectable="true"
                                 android:textSize="11.5sp" />
-                        </androidx.core.widget.NestedScrollView>
+                        </ScrollView>
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 

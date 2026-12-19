@@ -2,24 +2,25 @@ package com.github.kr328.clash
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
 import com.github.kr328.clash.common.constants.Intents
 import com.github.kr328.clash.common.util.intent
 import com.github.kr328.clash.common.util.setUUID
-import com.github.kr328.clash.design.MainDesign
-import com.github.kr328.clash.design.ui.ToastDuration
 import com.github.kr328.clash.remote.StatusClient
 import com.github.kr328.clash.service.model.Profile
 import com.github.kr328.clash.util.ProxyProfileImporter
 import com.github.kr328.clash.util.ProxyUriConverter
+import com.github.kr328.clash.util.QrImageDecoder
 import com.github.kr328.clash.util.startClashService
 import com.github.kr328.clash.util.stopClashService
 import com.github.kr328.clash.util.withProfile
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.*
 import com.github.kr328.clash.design.R
 
@@ -48,26 +49,29 @@ class ExternalControlActivity : Activity(), CoroutineScope by MainScope() {
                     return
                 }
 
-                launch {
-                    val uuid = withProfile {
-                        val type = when (uri.getQueryParameter("type")?.lowercase(Locale.getDefault())) {
-                            "url" -> Profile.Type.Url
-                            "file" -> Profile.Type.File
-                            else -> Profile.Type.Url
-                        }
-                        val name = explicitName ?: getString(R.string.new_profile)
+                launchUrlProfileAndFinish(uri, url, explicitName)
+                return
+            }
 
-                        val parsedInterval = uri.getQueryParameter("update-interval")?.toLongOrNull() ?: 0L
-                        val updateInterval = if (parsedInterval > 0) parsedInterval.coerceAtLeast(15L) else 0L
-                        val intervalMs = java.util.concurrent.TimeUnit.MINUTES.toMillis(updateInterval)
-
-                        create(type, name).also {
-                            patch(it, name, url, intervalMs, null)
-                        }
+            Intent.ACTION_SEND -> {
+                val type = intent.type.orEmpty()
+                if (type.startsWith("image/")) {
+                    @Suppress("DEPRECATION")
+                    val imageUri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                    if (imageUri == null) {
+                        Toast.makeText(this, R.string.qr_code_not_found, Toast.LENGTH_LONG).show()
+                        return finish()
                     }
-                    startActivity(PropertiesActivity::class.intent.setUUID(uuid))
-                    finish()
+                    importQrImageAndFinish(imageUri)
+                    return
                 }
+
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+                if (sharedText.isEmpty()) {
+                    Toast.makeText(this, R.string.unsupported_proxy_uri, Toast.LENGTH_LONG).show()
+                    return finish()
+                }
+                handleImportedTextAndFinish(sharedText)
                 return
             }
 
@@ -94,15 +98,91 @@ class ExternalControlActivity : Activity(), CoroutineScope by MainScope() {
         return finish()
     }
 
-    private fun importProxyUriAndFinish(raw: String, nameOverride: String? = null) {
-        val converted = ProxyUriConverter.convertToClashConfig(raw, getString(R.string.new_profile))
-        if (converted == null) {
-            Toast.makeText(this, R.string.unsupported_proxy_uri, Toast.LENGTH_LONG).show()
+    private fun launchUrlProfileAndFinish(uri: Uri?, url: String, explicitName: String?) {
+        launch {
+            val uuid = withProfile {
+                val type = when (uri?.getQueryParameter("type")?.lowercase(Locale.getDefault())) {
+                    "url" -> Profile.Type.Url
+                    "file" -> Profile.Type.File
+                    else -> Profile.Type.Url
+                }
+                val name = explicitName ?: getString(R.string.new_profile)
+
+                val parsedInterval = uri?.getQueryParameter("update-interval")?.toLongOrNull() ?: 0L
+                val updateInterval = if (parsedInterval > 0) parsedInterval.coerceAtLeast(15L) else 0L
+                val intervalMs = java.util.concurrent.TimeUnit.MINUTES.toMillis(updateInterval)
+
+                create(type, name).also {
+                    patch(it, name, url, intervalMs, null)
+                }
+            }
+            startActivity(PropertiesActivity::class.intent.setUUID(uuid))
             finish()
+        }
+    }
+
+    private fun importQrImageAndFinish(imageUri: Uri) {
+        launch {
+            try {
+                val decoded = QrImageDecoder.decodeFromUri(this@ExternalControlActivity, imageUri)
+                if (decoded.isNullOrBlank()) {
+                    Toast.makeText(this@ExternalControlActivity, R.string.qr_code_not_found, Toast.LENGTH_LONG).show()
+                    finish()
+                } else {
+                    handleImportedTextAndFinish(decoded.trim())
+                }
+            } catch (e: Exception) {
+                Toast.makeText(
+                    this@ExternalControlActivity,
+                    e.message ?: getString(R.string.qr_code_not_found),
+                    Toast.LENGTH_LONG
+                ).show()
+                finish()
+            }
+        }
+    }
+
+    private fun handleImportedTextAndFinish(raw: String, nameOverride: String? = null) {
+        if (ProxyUriConverter.isProxyUri(raw)) {
+            importProxyUriAndFinish(raw, nameOverride)
             return
         }
 
+        val lower = raw.lowercase(Locale.ROOT)
+        if (lower.startsWith("clash://") || lower.startsWith("clashmeta://")) {
+            val parsed = Uri.parse(raw)
+            val innerUrl = parsed.getQueryParameter("url")
+            val explicitName = parsed.getQueryParameter("name") ?: nameOverride
+            if (!innerUrl.isNullOrBlank()) {
+                if (ProxyUriConverter.isProxyUri(innerUrl)) {
+                    importProxyUriAndFinish(innerUrl, explicitName)
+                } else {
+                    launchUrlProfileAndFinish(parsed, innerUrl, explicitName)
+                }
+                return
+            }
+        }
+
+        if (lower.startsWith("https://") || lower.startsWith("http://")) {
+            launchUrlProfileAndFinish(null, raw, nameOverride)
+            return
+        }
+
+        Toast.makeText(this, R.string.unsupported_proxy_uri, Toast.LENGTH_LONG).show()
+        finish()
+    }
+
+    private fun importProxyUriAndFinish(raw: String, nameOverride: String? = null) {
         launch {
+            val converted = withContext(Dispatchers.Default) {
+                ProxyUriConverter.convertToClashConfig(raw, getString(R.string.new_profile))
+            }
+            if (converted == null) {
+                Toast.makeText(this@ExternalControlActivity, R.string.unsupported_proxy_uri, Toast.LENGTH_LONG).show()
+                finish()
+                return@launch
+            }
+
             try {
                 ProxyProfileImporter.importProxyConfig(this@ExternalControlActivity, converted, nameOverride)
                 val finalName = nameOverride?.trim().takeUnless { it.isNullOrEmpty() } ?: converted.name

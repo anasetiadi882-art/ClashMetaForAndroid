@@ -116,7 +116,9 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
                                     it.isBlank() ||
                                         ProxyUriConverter.isProxyUri(it) ||
                                         it.trim().startsWith("https://", ignoreCase = true) ||
-                                        it.trim().startsWith("http://", ignoreCase = true)
+                                        it.trim().startsWith("http://", ignoreCase = true) ||
+                                        it.trim().startsWith("clash://", ignoreCase = true) ||
+                                        it.trim().startsWith("clashmeta://", ignoreCase = true)
                                 },
                             )
 
@@ -262,6 +264,30 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
                 design?.showExceptionToast(e)
             }
             return
+        }
+
+        if (trimmed.startsWith("clash://", ignoreCase = true) ||
+            trimmed.startsWith("clashmeta://", ignoreCase = true)
+        ) {
+            val parsed = Uri.parse(trimmed)
+            val innerUrl = parsed.getQueryParameter("url")
+            if (!innerUrl.isNullOrBlank()) {
+                if (ProxyUriConverter.isProxyUri(innerUrl)) {
+                    createProfileFromText(innerUrl)
+                } else {
+                    val explicitName = parsed.getQueryParameter("name")?.trim().takeUnless { it.isNullOrEmpty() }
+                    withProfile {
+                        launchProperties(
+                            create(
+                                type = Profile.Type.Url,
+                                name = explicitName ?: getString(R.string.new_profile),
+                                innerUrl,
+                            )
+                        )
+                    }
+                }
+                return
+            }
         }
 
         if (trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {

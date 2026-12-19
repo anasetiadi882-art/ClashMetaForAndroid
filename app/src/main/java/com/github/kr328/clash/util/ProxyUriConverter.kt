@@ -71,10 +71,29 @@ object ProxyUriConverter {
     }
 
     private fun extractCandidateLines(raw: String): List<String> {
-        return raw.lineSequence()
+        val rawLines = raw.lineSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .toList()
+        if (rawLines.size <= 1) return rawLines
+
+        val merged = mutableListOf<String>()
+        for (line in rawLines) {
+            val lower = line.lowercase(Locale.ROOT)
+            val startsWithScheme = supportedSchemes.any { lower.startsWith(it) }
+            val previous = merged.lastOrNull()
+            if (!startsWithScheme &&
+                previous != null &&
+                previous.lowercase(Locale.ROOT).startsWith("vmess://") &&
+                !line.contains("://") &&
+                !line.any { it.isWhitespace() }
+            ) {
+                merged[merged.lastIndex] = previous + line
+            } else {
+                merged.add(line)
+            }
+        }
+        return merged
     }
 
     private fun makeUniqueName(base: String, used: MutableSet<String>): String {
@@ -88,16 +107,38 @@ object ProxyUriConverter {
     }
 
     private fun parseVmess(raw: String): Map<String, Any?>? {
-        val payload = raw.substring("vmess://".length).trim()
-        if (payload.isEmpty()) return null
+        val afterScheme = raw.substring("vmess://".length).trim()
+        if (afterScheme.isEmpty()) return null
 
-        val decoded = decodeBase64Lenient(payload) ?: return null
-        val json = try {
-            JSONObject(decoded)
-        } catch (_: Exception) {
-            return null
+        val fragmentIdx = afterScheme.indexOf('#')
+        val fragmentName = if (fragmentIdx >= 0) {
+            Uri.decode(afterScheme.substring(fragmentIdx + 1)).trim()
+        } else {
+            ""
+        }
+        val mainPart = (if (fragmentIdx >= 0) afterScheme.substring(0, fragmentIdx) else afterScheme)
+            .substringBefore('?')
+            .trim()
+
+        val decoded = decodeBase64Lenient(mainPart)
+            ?.trim()
+            ?.removePrefix("\uFEFF")
+
+        if (decoded != null && decoded.startsWith("{")) {
+            val json = try {
+                JSONObject(decoded)
+            } catch (_: Exception) {
+                null
+            }
+            if (json != null) {
+                return parseVmessJson(json, fragmentName)
+            }
         }
 
+        return parseVmessUri(raw, decoded, fragmentName)
+    }
+
+    private fun parseVmessJson(json: JSONObject, fallbackRemark: String): Map<String, Any?>? {
         val server = json.optCleanString("add")
         val uuid = json.optCleanString("id")
         val port = json.opt("port")?.toString()?.trim()?.toIntOrNull()
@@ -105,25 +146,143 @@ object ProxyUriConverter {
             return null
         }
 
-        val name = json.optCleanString("ps").ifEmpty { "$server:$port" }
+        val name = json.optCleanString("ps")
+            .ifEmpty { fallbackRemark }
+            .ifEmpty { "$server:$port" }
         val alterId = json.opt("aid")?.toString()?.trim()?.toIntOrNull() ?: 0
         val cipher = json.optCleanString("scy")
             .ifEmpty { json.optCleanString("cipher") }
-            .ifEmpty { json.optCleanString("security") }
+            .ifEmpty {
+                val sec = json.optCleanString("security")
+                if (sec.equals("tls", ignoreCase = true) || sec.equals("xtls", ignoreCase = true)) "" else sec
+            }
             .ifEmpty { "auto" }
         val net = json.optCleanString("net").lowercase(Locale.ROOT).ifEmpty { "tcp" }
         val type = json.optCleanString("type").lowercase(Locale.ROOT)
         val host = json.optCleanString("host")
         val path = json.optCleanString("path")
         val tlsRaw = json.optCleanString("tls").lowercase(Locale.ROOT)
-        val tlsEnabled = tlsRaw == "tls" || tlsRaw == "true" || tlsRaw == "1"
-        val sni = json.optCleanString("sni").ifEmpty { host }
+        val securityRaw = json.optCleanString("security").lowercase(Locale.ROOT)
+        val tlsEnabled = tlsRaw == "tls" || tlsRaw == "true" || tlsRaw == "1" ||
+            tlsRaw == "xtls" || securityRaw == "tls"
+        val primaryHost = host.substringBefore(',').trim()
+        val sni = json.optCleanString("sni").ifEmpty { primaryHost }
         val fp = json.optCleanString("fp")
         val alpnRaw = json.optCleanString("alpn")
         val skipCertVerify = isTruthy(json.optCleanString("skip-cert-verify")) ||
             isTruthy(json.optCleanString("allowInsecure")) ||
             isTruthy(json.optCleanString("insecure"))
 
+        return buildVmessProxyMap(
+            name = name,
+            server = server,
+            port = port,
+            uuid = uuid,
+            alterId = alterId,
+            cipher = cipher,
+            net = net,
+            type = type,
+            host = host,
+            path = path,
+            tlsEnabled = tlsEnabled,
+            sni = sni,
+            fp = fp,
+            alpnRaw = alpnRaw,
+            skipCertVerify = skipCertVerify,
+        )
+    }
+
+    private fun parseVmessUri(raw: String, decodedPayload: String?, fallbackRemark: String): Map<String, Any?>? {
+        val candidateUri = if (decodedPayload != null && decodedPayload.contains("@") && !raw.contains("@")) {
+            val queryPart = raw.substringAfter('?', "")
+            val rebuilt = buildString {
+                append("vmess://")
+                append(decodedPayload)
+                if (queryPart.isNotEmpty()) {
+                    append('?').append(queryPart)
+                }
+            }
+            parseUri(rebuilt)
+        } else {
+            parseUri(raw)
+        } ?: return null
+
+        val server = candidateUri.host?.trim().orEmpty()
+        val port = candidateUri.port
+        val userInfo = candidateUri.userInfo?.trim().orEmpty()
+        if (server.isEmpty() || userInfo.isEmpty() || port !in 1..65535) return null
+
+        val (cipher, uuid) = if (userInfo.contains(':')) {
+            userInfo.substringBefore(':').ifEmpty { "auto" } to userInfo.substringAfter(':')
+        } else {
+            (candidateUri.getQueryParameter("encryption")?.trim()?.ifEmpty { "auto" } ?: "auto") to userInfo
+        }
+        if (uuid.isEmpty()) return null
+
+        val name = candidateUri.fragment?.trim().takeUnless { it.isNullOrEmpty() }
+            ?: candidateUri.getQueryParameter("remarks")?.trim().takeUnless { it.isNullOrEmpty() }
+            ?: fallbackRemark.takeIf { it.isNotEmpty() }
+            ?: "$server:$port"
+        val alterId = candidateUri.getQueryParameter("alterId")?.trim()?.toIntOrNull()
+            ?: candidateUri.getQueryParameter("aid")?.trim()?.toIntOrNull()
+            ?: 0
+        val net = candidateUri.getQueryParameter("type")?.trim()?.lowercase(Locale.ROOT)
+            ?.takeUnless { it.isEmpty() }
+            ?: candidateUri.getQueryParameter("obfs")?.trim()?.lowercase(Locale.ROOT)
+                ?.takeUnless { it.isEmpty() }
+            ?: "tcp"
+        val normalizedNet = if (net == "websocket") "ws" else net
+        val host = candidateUri.getQueryParameter("host")?.trim()
+            ?.takeUnless { it.isEmpty() }
+            ?: candidateUri.getQueryParameter("obfsParam")?.trim().orEmpty()
+        val path = candidateUri.getQueryParameter("path")?.trim().orEmpty()
+        val security = candidateUri.getQueryParameter("security")?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val tlsEnabled = security == "tls" || isTruthy(candidateUri.getQueryParameter("tls"))
+        val sni = candidateUri.getQueryParameter("sni")?.trim()
+            ?.takeUnless { it.isEmpty() }
+            ?: candidateUri.getQueryParameter("peer")?.trim()
+            ?: host.substringBefore(',').trim()
+        val fp = candidateUri.getQueryParameter("fp")?.trim().orEmpty()
+        val alpnRaw = candidateUri.getQueryParameter("alpn").orEmpty()
+        val skipCertVerify = isTruthy(candidateUri.getQueryParameter("allowInsecure")) ||
+            isTruthy(candidateUri.getQueryParameter("insecure"))
+
+        return buildVmessProxyMap(
+            name = name,
+            server = server,
+            port = port,
+            uuid = uuid,
+            alterId = alterId,
+            cipher = cipher,
+            net = normalizedNet,
+            type = "",
+            host = host,
+            path = path,
+            tlsEnabled = tlsEnabled,
+            sni = sni,
+            fp = fp,
+            alpnRaw = alpnRaw,
+            skipCertVerify = skipCertVerify,
+        )
+    }
+
+    private fun buildVmessProxyMap(
+        name: String,
+        server: String,
+        port: Int,
+        uuid: String,
+        alterId: Int,
+        cipher: String,
+        net: String,
+        type: String,
+        host: String,
+        path: String,
+        tlsEnabled: Boolean,
+        sni: String,
+        fp: String,
+        alpnRaw: String,
+        skipCertVerify: Boolean,
+    ): Map<String, Any?> {
         val proxy = linkedMapOf<String, Any?>(
             "name" to name,
             "type" to "vmess",
@@ -153,12 +312,16 @@ object ProxyUriConverter {
         }
 
         when (net) {
-            "ws" -> {
+            "ws", "httpupgrade" -> {
                 proxy["network"] = "ws"
                 val wsOpts = linkedMapOf<String, Any?>()
                 wsOpts["path"] = path.ifEmpty { "/" }
-                if (host.isNotEmpty()) {
-                    wsOpts["headers"] = linkedMapOf("Host" to host)
+                val primaryHost = host.substringBefore(',').trim()
+                if (primaryHost.isNotEmpty()) {
+                    wsOpts["headers"] = linkedMapOf("Host" to primaryHost)
+                }
+                if (net == "httpupgrade") {
+                    wsOpts["v2ray-http-upgrade"] = true
                 }
                 proxy["ws-opts"] = wsOpts
             }

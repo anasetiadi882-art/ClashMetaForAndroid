@@ -83,6 +83,15 @@ object SshProfileConverter {
             "port" to sshPort,
             "username" to target.username,
             "password" to target.password,
+            "host-key-algorithms" to listOf(
+                "ssh-ed25519",
+                "ecdsa-sha2-nistp256",
+                "ecdsa-sha2-nistp384",
+                "ecdsa-sha2-nistp521",
+                "rsa-sha2-512",
+                "rsa-sha2-256",
+                "ssh-rsa",
+            ),
         )
 
         val baseYaml = ProxyUriConverter.buildClashYaml(listOf(proxyEntry))

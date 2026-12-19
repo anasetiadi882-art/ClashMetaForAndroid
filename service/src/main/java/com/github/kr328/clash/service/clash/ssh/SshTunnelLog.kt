@@ -5,6 +5,7 @@ import android.content.Intent
 import com.github.kr328.clash.common.constants.Intents
 import com.github.kr328.clash.service.util.sendBroadcastSelf
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -12,16 +13,22 @@ import java.util.Locale
 
 object SshTunnelLog {
     private const val FILE_NAME = "ssh_tunnel.log"
-    private const val MAX_LINES = 200
-    private val lock = Any()
+    private const val MAX_BYTES = 32 * 1024L
+    private const val KEEP_LINES = 150
+    private val threadLock = Any()
 
     private fun logFile(context: Context): File = File(context.cacheDir, FILE_NAME)
 
     fun clear(context: Context, notify: Boolean = true) {
-        synchronized(lock) {
+        synchronized(threadLock) {
             val file = logFile(context)
-            if (file.exists()) {
-                runCatching { file.writeText("", StandardCharsets.UTF_8) }
+            file.parentFile?.mkdirs()
+            runCatching {
+                RandomAccessFile(file, "rw").use { raf ->
+                    raf.channel.lock().use {
+                        raf.setLength(0L)
+                    }
+                }
             }
         }
         if (notify) {
@@ -38,26 +45,39 @@ object SshTunnelLog {
         if (cleanMessage.isEmpty()) return
 
         val timestamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-        val line = "[$timestamp] $cleanMessage"
+        val lineBytes = "[$timestamp] $cleanMessage\n".toByteArray(StandardCharsets.UTF_8)
 
-        synchronized(lock) {
+        synchronized(threadLock) {
             val file = logFile(context)
-            val lines = if (file.isFile) {
-                runCatching { file.readLines(StandardCharsets.UTF_8) }
-                    .getOrDefault(emptyList())
-                    .toMutableList()
-            } else {
-                mutableListOf()
-            }
-            lines.add(line)
-            val trimmed = if (lines.size > MAX_LINES) {
-                lines.subList(lines.size - MAX_LINES, lines.size)
-            } else {
-                lines
-            }
+            file.parentFile?.mkdirs()
             runCatching {
-                file.parentFile?.mkdirs()
-                file.writeText(trimmed.joinToString("\n") + "\n", StandardCharsets.UTF_8)
+                RandomAccessFile(file, "rw").use { raf ->
+                    raf.channel.lock().use {
+                        val len = raf.length()
+                        raf.seek(len)
+                        raf.write(lineBytes)
+
+                        if (len + lineBytes.size > MAX_BYTES) {
+                            raf.seek(0L)
+                            val raw = ByteArray((len + lineBytes.size).toInt())
+                            raf.readFully(raw)
+                            val lines = String(raw, StandardCharsets.UTF_8)
+                                .lineSequence()
+                                .filter { it.isNotBlank() }
+                                .toList()
+                            val trimmed = if (lines.size > KEEP_LINES) {
+                                lines.subList(lines.size - KEEP_LINES, lines.size)
+                            } else {
+                                lines
+                            }
+                            val rewritten = (trimmed.joinToString("\n") + "\n")
+                                .toByteArray(StandardCharsets.UTF_8)
+                            raf.setLength(0L)
+                            raf.seek(0L)
+                            raf.write(rewritten)
+                        }
+                    }
+                }
             }
         }
 
@@ -65,11 +85,23 @@ object SshTunnelLog {
     }
 
     fun readAll(context: Context): List<String> {
-        synchronized(lock) {
+        synchronized(threadLock) {
             val file = logFile(context)
             if (!file.isFile) return emptyList()
             return runCatching {
-                file.readLines(StandardCharsets.UTF_8).filter { it.isNotBlank() }
+                RandomAccessFile(file, "rw").use { raf ->
+                    raf.channel.lock().use {
+                        val len = raf.length().toInt()
+                        if (len <= 0) return@use emptyList()
+                        val raw = ByteArray(len)
+                        raf.seek(0L)
+                        raf.readFully(raw)
+                        String(raw, StandardCharsets.UTF_8)
+                            .lineSequence()
+                            .filter { it.isNotBlank() }
+                            .toList()
+                    }
+                }
             }.getOrDefault(emptyList())
         }
     }

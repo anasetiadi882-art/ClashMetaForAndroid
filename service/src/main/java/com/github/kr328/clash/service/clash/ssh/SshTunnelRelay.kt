@@ -53,8 +53,6 @@ class SshTunnelRelay(private val context: Context) {
     private var activeSpec: SshRelaySpec? = null
     @Volatile
     private var hasClientActivity: Boolean = false
-    @Volatile
-    private var disconnectLogged: Boolean = false
 
     fun configureFromProfileDir(profileDir: File) {
         val configFile = File(profileDir, "config.yaml")
@@ -69,11 +67,8 @@ class SshTunnelRelay(private val context: Context) {
     fun stop() {
         val shouldLogDisconnect: Boolean
         synchronized(lock) {
-            shouldLogDisconnect = hasClientActivity && !disconnectLogged && serverSocket != null
+            shouldLogDisconnect = hasClientActivity && serverSocket != null
             hasClientActivity = false
-            if (shouldLogDisconnect) {
-                disconnectLogged = true
-            }
             activeSpec = null
             runCatching { serverSocket?.close() }
             serverSocket = null
@@ -99,7 +94,6 @@ class SshTunnelRelay(private val context: Context) {
             stop()
             activeSpec = spec
             hasClientActivity = false
-            disconnectLogged = false
             SshTunnelLog.clear(context, notify = false)
 
             val versionInfo = runCatching {
@@ -147,8 +141,8 @@ class SshTunnelRelay(private val context: Context) {
 
     private fun handleClient(client: Socket, spec: SshRelaySpec) {
         var remote: Socket? = null
+        var sessionDisconnectLogged = false
         hasClientActivity = true
-        disconnectLogged = false
         try {
             client.tcpNoDelay = true
             client.receiveBufferSize = SOCKET_BUFFER_SIZE
@@ -240,16 +234,16 @@ class SshTunnelRelay(private val context: Context) {
             }
 
             pumpBidirectional(client, remote, remoteIn, remoteOut)
-            if (!disconnectLogged && serverSocket?.isClosed == false) {
-                disconnectLogged = true
+            if (!sessionDisconnectLogged && serverSocket?.isClosed == false) {
+                sessionDisconnectLogged = true
                 SshTunnelLog.append(context, "Closing client connection")
                 SshTunnelLog.append(context, "Client connection closed")
                 SshTunnelLog.append(context, "Disconnected")
             }
         } catch (e: Exception) {
             Log.w("SSH relay session ended: ${e.message}")
-            if (serverSocket?.isClosed == false && !disconnectLogged) {
-                disconnectLogged = true
+            if (serverSocket?.isClosed == false && !sessionDisconnectLogged) {
+                sessionDisconnectLogged = true
                 SshTunnelLog.append(context, "Connection error: ${e.message ?: e.javaClass.simpleName}")
                 SshTunnelLog.append(context, "Disconnected")
             }
@@ -358,6 +352,8 @@ class SshTunnelRelay(private val context: Context) {
                 return ByteArray(0)
             }
             if (!prefixStr.startsWith("HTTP/", ignoreCase = true)) {
+                val escaped = prefixStr.replace("\r", "\\r").replace("\n", "\\n")
+                SshTunnelLog.append(context, "Response non-HTTP: $escaped")
                 return ByteArray(0)
             }
 

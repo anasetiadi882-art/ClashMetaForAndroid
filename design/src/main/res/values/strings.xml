@@ -418,4 +418,22 @@
     <string name="update_server_title">URL Server Update (HTTPS)</string>
     <string name="update_server_hint">https://apk.arizan.my.id/version.json</string>
     <string name="update_server_error">Masukkan URL HTTPS version.json yang valid</string>
+
+    <string name="ssh_tunnel" translatable="false">SSH Tunnel (Dark Tunnel)</string>
+    <string name="import_from_ssh_tunnel">SSH Payload, WS, SSL/SNI &amp; Enhanced Mode</string>
+    <string name="ssh_profile_title">Konfigurasi SSH Tunnel</string>
+    <string name="ssh_name_hint">Nama Profil (opsional)</string>
+    <string name="ssh_target_hint">Target (host:port@user:pass)</string>
+    <string name="ssh_proxy_hint">Proxy (host:port)</string>
+    <string name="ssh_sni_hint">SNI (untuk mode SSL/TLS)</string>
+    <string name="ssh_payload_hint">Payload (GET / HTTP/1.1[crlf]...)</string>
+    <string name="ssh_mode_label">Mode Koneksi</string>
+    <string name="ssh_enhanced_label">Enhanced Mode</string>
+    <string name="ssh_mode_proxy_target">Proxy -&gt; Target (Payload / WS)</string>
+    <string name="ssh_mode_direct">Direct SSH (+ Payload opsional)</string>
+    <string name="ssh_mode_ssl_sni">SSL / TLS (SNI)</string>
+    <string name="ssh_mode_ssl_payload">SSL / TLS + Payload / WS</string>
+    <string name="ssh_invalid_target">Format target harus host:port@user:pass</string>
+    <string name="ssh_invalid_proxy">Format proxy harus host:port</string>
+    <string name="ssh_save">Simpan Profil</string>
 </resources>

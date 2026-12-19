@@ -14,6 +14,7 @@ class NewProfileDesign(context: Context) : Design<NewProfileDesign.Request>(cont
         data class LaunchScanner(val provider: ProfileProvider.QR) : Request()
         data class LaunchQrImagePicker(val provider: ProfileProvider.QRImage) : Request()
         data class LaunchUriInput(val provider: ProfileProvider.UriLink) : Request()
+        data class LaunchSshCreator(val provider: ProfileProvider.SshTunnel) : Request()
     }
 
     private val binding = DesignNewProfileBinding
@@ -45,6 +46,7 @@ class NewProfileDesign(context: Context) : Design<NewProfileDesign.Request>(cont
             is ProfileProvider.QR -> requests.trySend(Request.LaunchScanner(provider))
             is ProfileProvider.QRImage -> requests.trySend(Request.LaunchQrImagePicker(provider))
             is ProfileProvider.UriLink -> requests.trySend(Request.LaunchUriInput(provider))
+            is ProfileProvider.SshTunnel -> requests.trySend(Request.LaunchSshCreator(provider))
             else -> requests.trySend(Request.Create(provider))
         }
     }

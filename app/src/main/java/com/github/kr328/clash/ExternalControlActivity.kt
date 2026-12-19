@@ -35,7 +35,7 @@ class ExternalControlActivity : Activity(), CoroutineScope by MainScope() {
                 val uri = intent.data ?: return finish()
                 val scheme = uri.scheme?.lowercase(Locale.getDefault())
 
-                if (scheme != null && scheme in setOf("vmess", "vless", "trojan", "ss", "hy2", "hysteria2")) {
+                if (scheme != null && scheme in setOf("vmess", "vless", "trojan", "ss", "hy2", "hysteria2", "ssh")) {
                     val raw = uri.toString()
                     importProxyUriAndFinish(raw)
                     return

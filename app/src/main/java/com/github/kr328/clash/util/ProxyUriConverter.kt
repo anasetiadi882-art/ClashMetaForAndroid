@@ -20,6 +20,7 @@ object ProxyUriConverter {
         "ss://",
         "hy2://",
         "hysteria2://",
+        "ssh://",
     )
 
     fun isProxyUri(raw: String): Boolean {
@@ -32,6 +33,9 @@ object ProxyUriConverter {
 
     fun convertToClashConfig(raw: String, fallbackName: String = "Imported Proxy"): ConvertedProxyConfig? {
         val lines = extractCandidateLines(raw)
+        if (lines.size == 1 && lines[0].lowercase(Locale.ROOT).startsWith("ssh://")) {
+            return SshProfileConverter.convertSshUri(lines[0], fallbackName)
+        }
         val proxies = mutableListOf<Map<String, Any?>>()
         val usedNames = mutableSetOf<String>()
 
@@ -656,7 +660,7 @@ object ProxyUriConverter {
         }
     }
 
-    private fun buildClashYaml(proxies: List<Map<String, Any?>>): String {
+    internal fun buildClashYaml(proxies: List<Map<String, Any?>>): String {
         val sb = StringBuilder()
         sb.appendLine("mixed-port: 7890")
         sb.appendLine("allow-lan: false")

@@ -20,6 +20,7 @@ import com.github.kr328.clash.service.model.Profile
 import com.github.kr328.clash.util.ProxyProfileImporter
 import com.github.kr328.clash.util.ProxyUriConverter
 import com.github.kr328.clash.util.QrImageDecoder
+import com.github.kr328.clash.util.SshProfileUi
 import com.github.kr328.clash.util.withProfile
 import io.github.g00fy2.quickie.QRResult
 import io.github.g00fy2.quickie.QRResult.QRError
@@ -68,7 +69,8 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
 
                                     is ProfileProvider.QR,
                                     is ProfileProvider.QRImage,
-                                    is ProfileProvider.UriLink -> {
+                                    is ProfileProvider.UriLink,
+                                    is ProfileProvider.SshTunnel -> {
                                         null
                                     }
 
@@ -124,6 +126,24 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
 
                             if (input.isNotBlank()) {
                                 createProfileFromText(input)
+                            }
+                        }
+
+                        is NewProfileDesign.Request.LaunchSshCreator -> {
+                            val config = SshProfileUi.requestSshProfileConfig(self)
+                            if (config != null) {
+                                try {
+                                    ProxyProfileImporter.importProxyConfig(self, config)
+                                    Toast.makeText(
+                                        self,
+                                        getString(R.string.format_profile_imported, config.name),
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                    setResult(Activity.RESULT_OK)
+                                    finish()
+                                } catch (e: Exception) {
+                                    design?.showExceptionToast(e)
+                                }
                             }
                         }
                     }
@@ -199,6 +219,7 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
                 ProfileProvider.QR(self),
                 ProfileProvider.QRImage(self),
                 ProfileProvider.UriLink(self),
+                ProfileProvider.SshTunnel(self),
             ) + providers
         }
     }

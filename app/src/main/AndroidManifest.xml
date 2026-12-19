@@ -101,6 +101,7 @@
                 <data android:scheme="ss" />
                 <data android:scheme="hy2" />
                 <data android:scheme="hysteria2" />
+                <data android:scheme="ssh" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

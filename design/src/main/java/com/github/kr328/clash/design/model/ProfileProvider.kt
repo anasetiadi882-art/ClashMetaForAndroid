@@ -54,6 +54,15 @@ sealed class ProfileProvider {
             get() = context.getDrawableCompat(R.drawable.ic_baseline_content_copy)
     }
 
+    class SshTunnel(private val context: Context) : ProfileProvider() {
+        override val name: String
+            get() = context.getString(R.string.ssh_tunnel)
+        override val summary: String
+            get() = context.getString(R.string.import_from_ssh_tunnel)
+        override val icon: Drawable?
+            get() = context.getDrawableCompat(R.drawable.ic_baseline_vpn_lock)
+    }
+
     class External(
         override val name: String,
         override val summary: String,

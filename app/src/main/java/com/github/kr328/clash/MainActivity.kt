@@ -17,6 +17,7 @@ import androidx.lifecycle.lifecycleScope
 import com.github.kr328.clash.common.constants.Intents
 import com.github.kr328.clash.common.util.intent
 import com.github.kr328.clash.common.util.ticker
+import com.github.kr328.clash.core.model.ProxySort
 import com.github.kr328.clash.design.MainDesign
 import com.github.kr328.clash.design.dialog.requestModelTextInput
 import com.github.kr328.clash.design.model.SshFormState
@@ -25,6 +26,7 @@ import com.github.kr328.clash.design.ui.ToastDuration
 import com.github.kr328.clash.myxl.MyXlAccountStore
 import com.github.kr328.clash.myxl.MyXlClient
 import com.github.kr328.clash.myxl.MyXlCrypto
+import com.github.kr328.clash.service.clash.ssh.SshTunnelLog
 import com.github.kr328.clash.service.clash.ssh.SshTunnelRelay
 import com.github.kr328.clash.update.AppUpdateUi
 import com.github.kr328.clash.util.ProxyProfileImporter
@@ -33,10 +35,13 @@ import com.github.kr328.clash.util.startClashService
 import com.github.kr328.clash.util.stopClashService
 import com.github.kr328.clash.util.withClash
 import com.github.kr328.clash.util.withProfile
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import com.github.kr328.clash.design.R as DesignR
@@ -47,6 +52,7 @@ class MainActivity : BaseActivity<MainDesign>() {
     private val modePrefs by lazy { getSharedPreferences(MODE_PREFS_NAME, MODE_PRIVATE) }
     private var xlRefreshJob: Job? = null
     private var xlLoginJob: Job? = null
+    private var sshProbeJob: Job? = null
 
     override suspend fun main() {
         val design = MainDesign(this)
@@ -55,6 +61,7 @@ class MainActivity : BaseActivity<MainDesign>() {
 
         design.setSshMode(isSshMode())
         design.setSshForm(loadSshForm())
+        refreshSshLogs(design)
         design.fetch()
         design.setXlState(buildXlState(loading = false, error = null))
         if (xlStore.getActiveAccount() != null) {
@@ -70,10 +77,28 @@ class MainActivity : BaseActivity<MainDesign>() {
             select<Unit> {
                 events.onReceive {
                     when (it) {
-                        Event.ActivityStart,
+                        Event.ActivityStart -> {
+                            design.fetch()
+                            refreshSshLogs(design)
+                        }
                         Event.ServiceRecreated,
-                        Event.ClashStop, Event.ClashStart,
-                        Event.ProfileLoaded, Event.ProfileChanged -> design.fetch()
+                        Event.ProfileChanged -> design.fetch()
+                        Event.ProfileLoaded,
+                        Event.ClashStart -> {
+                            design.fetch()
+                            if (clashRunning && isSshMode()) {
+                                refreshSshLogs(design)
+                                launchSshConnectionProbe(design)
+                            }
+                        }
+                        Event.ClashStop -> {
+                            sshProbeJob?.cancel()
+                            design.fetch()
+                            refreshSshLogs(design)
+                        }
+                        Event.SshLogUpdated -> {
+                            refreshSshLogs(design)
+                        }
                         else -> Unit
                     }
                 }
@@ -135,6 +160,12 @@ class MainActivity : BaseActivity<MainDesign>() {
                         is MainDesign.Request.ApplySshConfig -> {
                             applyAndActivateSshForm(design, it.form, showSuccessToast = true)
                         }
+                        MainDesign.Request.ClearSshLog -> {
+                            withContext(Dispatchers.IO) {
+                                SshTunnelLog.clear(this@MainActivity, notify = false)
+                            }
+                            design.setSshLogs(emptyList())
+                        }
                     }
                 }
                 if (clashRunning) {
@@ -164,6 +195,53 @@ class MainActivity : BaseActivity<MainDesign>() {
             setProfileName(active?.name)
             if (!isSshMode() && active != null && active.uuid != getManagedSshProfileUuid()) {
                 setLastNormalProfileUuid(active.uuid)
+            }
+        }
+    }
+
+    private suspend fun refreshSshLogs(design: MainDesign) {
+        val lines = withContext(Dispatchers.IO) {
+            SshTunnelLog.readAll(this@MainActivity)
+        }
+        design.setSshLogs(lines)
+    }
+
+    private fun launchSshConnectionProbe(design: MainDesign) {
+        sshProbeJob?.cancel()
+        sshProbeJob = lifecycleScope.launch {
+            delay(250)
+            if (!clashRunning || !isSshMode()) return@launch
+            try {
+                withClash {
+                    healthCheck("PROXY")
+                }
+                if (!clashRunning || !isSshMode()) return@launch
+                val group = withClash {
+                    queryProxyGroup("PROXY", ProxySort.Default)
+                }
+                val sshProxy = group.proxies.firstOrNull {
+                    !it.isGroup && it.name != "DIRECT" && it.name != "REJECT"
+                }
+                val pingDelay = sshProxy?.delay ?: 0
+                if (pingDelay in 1..Short.MAX_VALUE) {
+                    SshTunnelLog.append(this@MainActivity, "Auth complete")
+                    SshTunnelLog.append(this@MainActivity, "Connected")
+                    SshTunnelLog.append(this@MainActivity, "HTTP Ping 200 OK (${pingDelay}ms)")
+                } else {
+                    SshTunnelLog.append(
+                        this@MainActivity,
+                        "Auth / koneksi ke server SSH gagal (timeout atau ditolak)",
+                    )
+                }
+            } catch (e: Exception) {
+                if (clashRunning && isSshMode()) {
+                    SshTunnelLog.append(
+                        this@MainActivity,
+                        "Koneksi SSH gagal: ${e.message ?: e.javaClass.simpleName}",
+                    )
+                }
+            } finally {
+                refreshSshLogs(design)
             }
         }
     }

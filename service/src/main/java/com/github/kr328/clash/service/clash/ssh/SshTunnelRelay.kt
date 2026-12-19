@@ -51,6 +51,10 @@ class SshTunnelRelay(private val context: Context) {
     private var acceptExecutor: ExecutorService? = null
     private var workerExecutor: ExecutorService? = null
     private var activeSpec: SshRelaySpec? = null
+    @Volatile
+    private var hasClientActivity: Boolean = false
+    @Volatile
+    private var disconnectLogged: Boolean = false
 
     fun configureFromProfileDir(profileDir: File) {
         val configFile = File(profileDir, "config.yaml")
@@ -63,7 +67,13 @@ class SshTunnelRelay(private val context: Context) {
     }
 
     fun stop() {
+        val shouldLogDisconnect: Boolean
         synchronized(lock) {
+            shouldLogDisconnect = hasClientActivity && !disconnectLogged && serverSocket != null
+            hasClientActivity = false
+            if (shouldLogDisconnect) {
+                disconnectLogged = true
+            }
             activeSpec = null
             runCatching { serverSocket?.close() }
             serverSocket = null
@@ -74,6 +84,11 @@ class SshTunnelRelay(private val context: Context) {
             workerExecutor?.shutdownNow()
             workerExecutor = null
         }
+        if (shouldLogDisconnect) {
+            SshTunnelLog.append(context, "Closing client connection")
+            SshTunnelLog.append(context, "Client connection closed")
+            SshTunnelLog.append(context, "Disconnected")
+        }
     }
 
     private fun startOrUpdate(spec: SshRelaySpec) {
@@ -83,6 +98,24 @@ class SshTunnelRelay(private val context: Context) {
             }
             stop()
             activeSpec = spec
+            hasClientActivity = false
+            disconnectLogged = false
+            SshTunnelLog.clear(context, notify = false)
+
+            val versionInfo = runCatching {
+                val pkg = context.packageManager.getPackageInfo(context.packageName, 0)
+                val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    pkg.longVersionCode
+                } else {
+                    @Suppress("DEPRECATION")
+                    pkg.versionCode.toLong()
+                }
+                "${pkg.versionName ?: "1.0"} Build $code"
+            }.getOrDefault("1.0")
+            SshTunnelLog.append(
+                context,
+                "Running on ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE}), Android ${Build.VERSION.RELEASE} API ${Build.VERSION.SDK_INT}. Version $versionInfo",
+            )
 
             val ss = ServerSocket().apply {
                 reuseAddress = true
@@ -114,11 +147,18 @@ class SshTunnelRelay(private val context: Context) {
 
     private fun handleClient(client: Socket, spec: SshRelaySpec) {
         var remote: Socket? = null
+        hasClientActivity = true
+        disconnectLogged = false
         try {
             client.tcpNoDelay = true
             client.receiveBufferSize = SOCKET_BUFFER_SIZE
             client.sendBufferSize = SOCKET_BUFFER_SIZE
 
+            val usingProxy = when (spec.mode) {
+                MODE_PROXY_PAYLOAD -> spec.proxyHost.isNotBlank()
+                MODE_SSL_SNI, MODE_SSL_PAYLOAD -> spec.proxyHost.isNotBlank()
+                else -> false
+            }
             val connectHost = when (spec.mode) {
                 MODE_PROXY_PAYLOAD -> spec.proxyHost.ifBlank { spec.targetHost }
                 MODE_SSL_SNI, MODE_SSL_PAYLOAD -> spec.proxyHost.ifBlank { spec.targetHost }
@@ -128,6 +168,12 @@ class SshTunnelRelay(private val context: Context) {
                 MODE_PROXY_PAYLOAD -> if (spec.proxyHost.isNotBlank() && spec.proxyPort in 1..65535) spec.proxyPort else spec.targetPort
                 MODE_SSL_SNI, MODE_SSL_PAYLOAD -> if (spec.proxyHost.isNotBlank() && spec.proxyPort in 1..65535) spec.proxyPort else spec.targetPort
                 else -> spec.targetPort
+            }
+
+            if (usingProxy) {
+                SshTunnelLog.append(context, "Connecting to proxy $connectHost port $connectPort")
+            } else {
+                SshTunnelLog.append(context, "Connecting to $connectHost port $connectPort")
             }
 
             val resolvedAddr = resolveBypassingVpn(connectHost)
@@ -142,7 +188,11 @@ class SshTunnelRelay(private val context: Context) {
             rawSocket.connect(InetSocketAddress(resolvedAddr, connectPort), CONNECT_TIMEOUT_MS)
 
             remote = if (spec.mode == MODE_SSL_SNI || spec.mode == MODE_SSL_PAYLOAD) {
-                wrapTlsSocket(rawSocket, spec.sni.ifBlank { spec.targetHost }, connectPort)
+                val sni = spec.sni.ifBlank { spec.targetHost }
+                SshTunnelLog.append(context, "SSL/TLS handshake (SNI: $sni)")
+                wrapTlsSocket(rawSocket, sni, connectPort).also {
+                    SshTunnelLog.append(context, "SSL/TLS connected (${it.session.protocol})")
+                }
             } else {
                 rawSocket
             }
@@ -157,6 +207,11 @@ class SshTunnelRelay(private val context: Context) {
 
             if (needsPayload) {
                 val expanded = expandPayload(spec)
+                val formattedPayload = expanded
+                    .replace("\r\n", "[crlf]")
+                    .replace("\n", "[lf]")
+                    .replace("\r", "[cr]")
+                SshTunnelLog.append(context, "Sending Payload: $formattedPayload")
                 sendPayloadWithSplits(remoteOut, expanded)
                 val leftover = consumeHttpHandshakeResponses(
                     input = remoteIn,
@@ -176,8 +231,19 @@ class SshTunnelRelay(private val context: Context) {
             }
 
             pumpBidirectional(client, remote, remoteIn, remoteOut)
+            if (!disconnectLogged && serverSocket?.isClosed == false) {
+                disconnectLogged = true
+                SshTunnelLog.append(context, "Closing client connection")
+                SshTunnelLog.append(context, "Client connection closed")
+                SshTunnelLog.append(context, "Disconnected")
+            }
         } catch (e: Exception) {
             Log.w("SSH relay session ended: ${e.message}")
+            if (serverSocket?.isClosed == false && !disconnectLogged) {
+                disconnectLogged = true
+                SshTunnelLog.append(context, "Connection error: ${e.message ?: e.javaClass.simpleName}")
+                SshTunnelLog.append(context, "Disconnected")
+            }
         } finally {
             activeSockets.remove(client)
             runCatching { client.close() }
@@ -289,9 +355,13 @@ class SshTunnelRelay(private val context: Context) {
             val headerBytes = readUntilHeaderEnd(input)
             val headerText = String(headerBytes, StandardCharsets.ISO_8859_1)
             val lines = headerText.split("\r\n")
-            val statusCode = lines.firstOrNull()
-                ?.split(" ")
-                ?.getOrNull(1)
+            val statusLine = lines.firstOrNull()?.trim().orEmpty()
+            if (statusLine.isNotEmpty()) {
+                SshTunnelLog.append(context, "Response: $statusLine")
+            }
+            val statusCode = statusLine
+                .split(" ")
+                .getOrNull(1)
                 ?.toIntOrNull()
                 ?: 0
 
@@ -429,7 +499,15 @@ class SshTunnelRelay(private val context: Context) {
         upstream.start()
 
         try {
-            copyStream(remoteIn, clientOut)
+            copyStream(remoteIn, clientOut) { buffer, n ->
+                val preview = String(buffer, 0, minOf(n, 256), StandardCharsets.ISO_8859_1)
+                if (preview.startsWith("SSH-")) {
+                    val banner = preview.lineSequence().firstOrNull()?.trim().orEmpty()
+                    if (banner.isNotEmpty()) {
+                        SshTunnelLog.append(context, banner)
+                    }
+                }
+            }
         } catch (_: Exception) {
         } finally {
             runCatching { clientOut.flush() }
@@ -440,11 +518,20 @@ class SshTunnelRelay(private val context: Context) {
         runCatching { upstream.join(500) }
     }
 
-    private fun copyStream(input: InputStream, output: OutputStream) {
+    private fun copyStream(
+        input: InputStream,
+        output: OutputStream,
+        onFirstChunk: ((ByteArray, Int) -> Unit)? = null,
+    ) {
         val buffer = ByteArray(SOCKET_BUFFER_SIZE)
+        var first = true
         while (true) {
             val n = input.read(buffer)
             if (n <= 0) break
+            if (first) {
+                first = false
+                onFirstChunk?.invoke(buffer, n)
+            }
             output.write(buffer, 0, n)
             output.flush()
         }

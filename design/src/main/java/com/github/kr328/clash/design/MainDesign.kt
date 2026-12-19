@@ -1,7 +1,15 @@
 package com.github.kr328.clash.design
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.text.Spannable
+import android.text.SpannableStringBuilder
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.view.Menu
+import android.view.MotionEvent
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -37,6 +45,7 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
         data class RemoveXlAccount(val number: String) : Request()
         data class SwitchMainMode(val sshMode: Boolean) : Request()
         data class ApplySshConfig(val form: SshFormState) : Request()
+        object ClearSshLog : Request()
     }
 
     private val binding = DesignMainBinding
@@ -144,6 +153,116 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
         binding.sshSniLayout.visibility = if (position == 2 || position == 3) View.VISIBLE else View.GONE
         binding.sshPayloadLayout.visibility = if (position == 2) View.GONE else View.VISIBLE
         binding.sshEnhancedSwitch.visibility = if (position == 2) View.GONE else View.VISIBLE
+    }
+
+    suspend fun setSshLogs(lines: List<String>) {
+        withContext(Dispatchers.Main) {
+            if (lines.isEmpty()) {
+                binding.sshLogText.text = context.getString(R.string.ssh_log_empty)
+                return@withContext
+            }
+
+            val colorTimestamp = Color.parseColor("#8E8E93")
+            val colorNormal = Color.parseColor("#E5E7EB")
+            val colorConnected = Color.parseColor("#4ADE80")
+            val colorError = Color.parseColor("#F87171")
+
+            val ssb = SpannableStringBuilder()
+            lines.forEachIndexed { idx, raw ->
+                if (idx > 0) ssb.append('\n')
+                val start = ssb.length
+                ssb.append(raw)
+                val end = ssb.length
+
+                val bodyStart = if (raw.startsWith("[") && raw.indexOf(']') in 2..12) {
+                    val bracketEnd = raw.indexOf(']') + 1
+                    ssb.setSpan(
+                        ForegroundColorSpan(colorTimestamp),
+                        start,
+                        start + bracketEnd,
+                        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+                    )
+                    (start + bracketEnd + 1).coerceAtMost(end)
+                } else {
+                    start
+                }
+
+                if (bodyStart < end) {
+                    val bodyText = raw.substring((bodyStart - start).coerceAtLeast(0))
+                    val lower = bodyText.lowercase(Locale.ROOT)
+                    when {
+                        bodyText.startsWith("Connected", ignoreCase = true) ||
+                            bodyText.startsWith("Auth complete", ignoreCase = true) ||
+                            bodyText.contains("101 Switching Protocols") -> {
+                            ssb.setSpan(
+                                ForegroundColorSpan(colorConnected),
+                                bodyStart,
+                                end,
+                                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+                            )
+                            if (bodyText.startsWith("Connected", ignoreCase = true)) {
+                                ssb.setSpan(
+                                    StyleSpan(Typeface.BOLD),
+                                    bodyStart,
+                                    end,
+                                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+                                )
+                            }
+                        }
+                        bodyText.startsWith("HTTP Ping", ignoreCase = true) -> {
+                            ssb.setSpan(
+                                ForegroundColorSpan(colorNormal),
+                                bodyStart,
+                                end,
+                                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+                            )
+                            val parenStart = bodyText.lastIndexOf('(')
+                            val parenEnd = bodyText.lastIndexOf(')')
+                            if (parenStart >= 0 && parenEnd > parenStart) {
+                                ssb.setSpan(
+                                    ForegroundColorSpan(colorError),
+                                    bodyStart + parenStart,
+                                    bodyStart + parenEnd + 1,
+                                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+                                )
+                            }
+                        }
+                        lower.contains("disconnected") ||
+                            lower.contains("failed") ||
+                            lower.contains("error") ||
+                            lower.contains("gagal") -> {
+                            ssb.setSpan(
+                                ForegroundColorSpan(colorError),
+                                bodyStart,
+                                end,
+                                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+                            )
+                            if (lower.startsWith("disconnected")) {
+                                ssb.setSpan(
+                                    StyleSpan(Typeface.BOLD),
+                                    bodyStart,
+                                    end,
+                                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+                                )
+                            }
+                        }
+                        else -> {
+                            ssb.setSpan(
+                                ForegroundColorSpan(colorNormal),
+                                bodyStart,
+                                end,
+                                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+                            )
+                        }
+                    }
+                }
+            }
+
+            binding.sshLogText.text = ssb
+            binding.sshLogScroll.post {
+                binding.sshLogScroll.fullScroll(View.FOCUS_DOWN)
+            }
+        }
     }
 
     suspend fun setXlState(state: XlDashboardState) {
@@ -281,6 +400,17 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
                 requests.trySend(Request.SwitchMainMode(targetSsh))
             }
         }
+
+        @SuppressLint("ClickableViewAccessibility")
+        binding.sshLogScroll.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+            }
+            false
+        }
     }
 
     fun toggleStatus() {
@@ -307,6 +437,10 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
         binding.sshTargetLayout.error = null
         binding.sshProxyLayout.error = null
         requests.trySend(Request.ApplySshConfig(readCurrentSshForm()))
+    }
+
+    fun clearSshLog() {
+        requests.trySend(Request.ClearSshLog)
     }
 
     fun refreshXlQuota() {

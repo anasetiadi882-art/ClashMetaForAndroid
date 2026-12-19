@@ -287,6 +287,83 @@
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 
+                <!-- Dark Tunnel style SSH Connection Log -->
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/ssh_log_card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginVertical="@dimen/main_card_margin_vertical"
+                    android:visibility="@{sshMode ? View.VISIBLE : View.GONE}"
+                    app:cardBackgroundColor="#121216"
+                    app:cardCornerRadius="@dimen/large_action_card_radius"
+                    app:cardElevation="@dimen/large_action_card_elevation">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="12dp"
+                            android:paddingTop="8dp"
+                            android:paddingEnd="8dp"
+                            android:paddingBottom="6dp">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="@string/ssh_log_title"
+                                android:textColor="#E5E7EB"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+
+                            <ImageView
+                                android:id="@+id/ssh_log_clear"
+                                android:layout_width="32dp"
+                                android:layout_height="32dp"
+                                android:background="?attr/selectableItemBackgroundBorderless"
+                                android:clickable="true"
+                                android:contentDescription="@string/ssh_log_clear"
+                                android:focusable="true"
+                                android:onClick="@{() -> self.clearSshLog()}"
+                                android:padding="6dp"
+                                android:src="@drawable/ic_baseline_delete"
+                                app:tint="#9CA3AF" />
+                        </LinearLayout>
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:background="#26262E" />
+
+                        <androidx.core.widget.NestedScrollView
+                            android:id="@+id/ssh_log_scroll"
+                            android:layout_width="match_parent"
+                            android:layout_height="220dp"
+                            android:clipToPadding="false"
+                            android:nestedScrollingEnabled="true"
+                            android:padding="10dp"
+                            android:scrollbars="vertical">
+
+                            <TextView
+                                android:id="@+id/ssh_log_text"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:fontFamily="monospace"
+                                android:lineSpacingExtra="2dp"
+                                android:text="@string/ssh_log_empty"
+                                android:textColor="#D1D5DB"
+                                android:textIsSelectable="true"
+                                android:textSize="11.5sp" />
+                        </androidx.core.widget.NestedScrollView>
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
                 <!-- XL Account Selector (left + dropdown) and Refresh (right) -->
                 <LinearLayout
                     android:layout_width="match_parent"

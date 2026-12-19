@@ -19,6 +19,7 @@ class Broadcasts(private val context: Application) {
         fun onProfileUpdateCompleted(uuid: UUID?)
         fun onProfileUpdateFailed(uuid: UUID?, reason: String?)
         fun onProfileLoaded()
+        fun onSshLogUpdated() {}
     }
 
     var clashRunning: Boolean = false
@@ -72,6 +73,11 @@ class Broadcasts(private val context: Application) {
                         it.onProfileLoaded()
                     }
                 }
+                Intents.ACTION_SSH_LOG_UPDATED -> {
+                    receivers.forEach {
+                        it.onSshLogUpdated()
+                    }
+                }
             }
         }
     }
@@ -97,6 +103,7 @@ class Broadcasts(private val context: Application) {
                 addAction(Intents.ACTION_PROFILE_UPDATE_COMPLETED)
                 addAction(Intents.ACTION_PROFILE_UPDATE_FAILED)
                 addAction(Intents.ACTION_PROFILE_LOADED)
+                addAction(Intents.ACTION_SSH_LOG_UPDATED)
             })
 
             clashRunning = StatusClient(context).currentProfile() != null

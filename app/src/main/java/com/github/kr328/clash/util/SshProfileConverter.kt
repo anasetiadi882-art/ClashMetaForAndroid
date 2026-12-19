@@ -70,9 +70,8 @@ object SshProfileConverter {
             ?: "${target.host}:${target.port}"
         val cleanPayload = payload.trim()
 
-        val needsRelay = mode != SshTunnelRelay.MODE_DIRECT ||
-            cleanPayload.isNotEmpty() ||
-            proxy != null
+        // Always route through SshTunnelRelay so handshake and connection logs are visible in all SSH modes
+        val needsRelay = true
 
         val sshServer = if (needsRelay) "127.0.0.1" else target.host
         val sshPort = if (needsRelay) SshTunnelRelay.DEFAULT_LOCAL_PORT else target.port

@@ -333,7 +333,7 @@
                                 android:onClick="@{() -> self.clearSshLog()}"
                                 android:padding="6dp"
                                 android:src="@drawable/ic_baseline_delete"
-                                app:tint="#9CA3AF" />
+                                android:tint="#9CA3AF" />
                         </LinearLayout>
 
                         <View

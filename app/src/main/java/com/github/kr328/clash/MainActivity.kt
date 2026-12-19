@@ -223,7 +223,7 @@ class MainActivity : BaseActivity<MainDesign>() {
                     !it.isGroup && it.name != "DIRECT" && it.name != "REJECT"
                 }
                 val pingDelay = sshProxy?.delay ?: 0
-                if (pingDelay in 1..Short.MAX_VALUE) {
+                if (pingDelay in 1..Short.MAX_VALUE.toInt()) {
                     SshTunnelLog.append(this@MainActivity, "Auth complete")
                     SshTunnelLog.append(this@MainActivity, "Connected")
                     SshTunnelLog.append(this@MainActivity, "HTTP Ping 200 OK (${pingDelay}ms)")

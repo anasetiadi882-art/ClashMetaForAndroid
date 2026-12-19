@@ -401,7 +401,11 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
             }
         }
 
-        @SuppressLint("ClickableViewAccessibility")
+        configureSshLogScrollTouch()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun configureSshLogScrollTouch() {
         binding.sshLogScroll.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->

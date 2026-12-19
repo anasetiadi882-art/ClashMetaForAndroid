@@ -341,8 +341,8 @@ class SshTunnelRelay(private val context: Context) {
     ): ByteArray {
         val maxResponses = if (enhanced) 6 else 1
         for (attempt in 0 until maxResponses) {
-            input.mark(16)
-            val prefix = ByteArray(4)
+            input.mark(32)
+            val prefix = ByteArray(5)
             val peeked = readUpTo(input, prefix)
             if (peeked <= 0) throw EOFException("Remote closed during SSH handshake")
             input.reset()
@@ -411,7 +411,6 @@ class SshTunnelRelay(private val context: Context) {
             val n = input.read(buf, offset, buf.size - offset)
             if (n <= 0) break
             offset += n
-            if (offset >= 4) break
         }
         return offset
     }

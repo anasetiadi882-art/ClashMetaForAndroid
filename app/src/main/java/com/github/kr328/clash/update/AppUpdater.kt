@@ -273,7 +273,7 @@ class AppUpdater(private val context: Context) {
 
     companion object {
         private const val PLACEHOLDER_HOST = "yourdomain.com"
-        const val DEFAULT_MANIFEST_URL = "https://update.$PLACEHOLDER_HOST/version.json"
+        const val DEFAULT_MANIFEST_URL = "https://apk.arizan.my.id/version.json"
 
         private const val PREFS_NAME = "app_updater"
         private const val KEY_LAST_CHECK_MS = "last_check_ms"

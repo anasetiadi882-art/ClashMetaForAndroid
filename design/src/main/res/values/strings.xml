@@ -416,6 +416,6 @@
     <string name="update_permission_title">Izin Pemasangan APK</string>
     <string name="update_permission_message">Izinkan aplikasi ini memasang aplikasi dari sumber ini pada pengaturan Android, lalu tekan Update kembali.</string>
     <string name="update_server_title">URL Server Update (HTTPS)</string>
-    <string name="update_server_hint">https://update.domainkamu.com/version.json</string>
+    <string name="update_server_hint">https://apk.arizan.my.id/version.json</string>
     <string name="update_server_error">Masukkan URL HTTPS version.json yang valid</string>
 </resources>
